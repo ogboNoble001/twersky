@@ -84,10 +84,96 @@ async function getChatMessages(chatId, limit = 10) {
   }
 }
 
+/**
+ * Normalizes a WAHA group participant object across engines (WEBJS / NOWEB / GOWS).
+ * @param {object} participant
+ */
+function normalizeParticipant(participant = {}) {
+  const senderId = participant.id || participant.jid || participant.participant || '';
+  const altCandidates = [
+    participant.pn,
+    participant.phoneNumber,
+    participant.participantAlt,
+    participant.jid,
+    participant.lid
+  ].filter(v => v && v !== senderId);
+
+  const isSuperAdmin = participant.isSuperAdmin === true || participant.admin === 'superadmin';
+  const isAdmin = isSuperAdmin || participant.isAdmin === true || participant.admin === 'admin';
+  const role = isSuperAdmin ? 'superadmin' : (isAdmin ? 'group_admin' : 'member');
+
+  return {
+    sender_id: senderId,
+    sender_alt_id: altCandidates[0] || null,
+    sender_name: participant.pushName || participant.name || participant.notifyName || null,
+    role,
+    is_admin: isAdmin
+  };
+}
+
+/**
+ * Fetches full group metadata from WAHA (/api/{session}/groups/{chatId}).
+ * Returns null if WAHA is unreachable or returns an error.
+ * @param {string} chatId
+ */
+async function getGroupInfo(chatId) {
+  if (!chatId) return null;
+  try {
+    const url = `${WAHA_API_URL}/api/${WAHA_SESSION}/groups/${encodeURIComponent(chatId)}`;
+    const response = await axios.get(url, {
+      headers: {
+        ...(WAHA_API_KEY ? { 'X-Api-Key': WAHA_API_KEY } : {})
+      },
+      timeout: 10000
+    });
+    if (!response.data || typeof response.data !== 'object') {
+      return null;
+    }
+    return response.data;
+  } catch (err) {
+    console.warn(`[WAHA] Failed to fetch group info for ${chatId}:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Fetches and normalizes participants for a WhatsApp group via WAHA.
+ * Gracefully returns [] if WAHA is unreachable.
+ * @param {string} chatId
+ */
+async function getGroupParticipants(chatId) {
+  const info = await getGroupInfo(chatId);
+  if (!info) return [];
+
+  const rawList = Array.isArray(info)
+    ? info
+    : (info.participants || info.groupMetadata?.participants || []);
+
+  if (!Array.isArray(rawList)) return [];
+
+  return rawList
+    .map(normalizeParticipant)
+    .filter(p => Boolean(p.sender_id));
+}
+
+/**
+ * Fetches only admin / superadmin participants for a WhatsApp group via WAHA.
+ * Gracefully returns [] if WAHA is unreachable.
+ * @param {string} chatId
+ */
+async function getGroupAdmins(chatId) {
+  const participants = await getGroupParticipants(chatId);
+  return participants.filter(p => p.is_admin);
+}
+
 module.exports = {
   sendTextMessage,
   getWhatsAppGroups,
   getChatMessages,
+  getGroupInfo,
+  getGroupParticipants,
+  getGroupAdmins,
+  normalizeParticipant,
   WAHA_API_URL,
   WAHA_SESSION
 };

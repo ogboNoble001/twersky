@@ -1,16 +1,26 @@
 const { callLLM } = require('./llm');
 const { tools } = require('./agentTools');
 const { sendTextMessage, getWhatsAppGroups, getChatMessages } = require('./waha');
+const { loadToolSkills } = require('./skillLoader');
+const conversationState = require('./conversationState');
+const contextRelevance = require('./contextRelevance');
+const { verifyQuoteInMessage } = require('../utils/helpers');
 const supabase = require('../db/client');
 
 /**
- * Builds the dynamic system prompt customized to the owner's preferred name and style.
+ * Builds the dynamic system prompt customized to the owner's preferred name, style,
+ * and dynamically loaded tool SKILL.md contracts.
  */
-function buildSystemPrompt(userName = 'Noble', formattingStyle = 'double_newline', useName = true) {
+function buildSystemPrompt(
+  userName = 'Noble',
+  formattingStyle = 'double_newline',
+  useName = true,
+  skillPromptBlock = ''
+) {
   const addressingRule = useName
     ? `1. ADDRESSING YOUR OWNER:
    - Your owner's name is ${userName}.
-   - Do NOT overuse or repeatedly insert their name into every response. Use it sparingly and naturally (e.g. at the start of a greeting or an important alert), never awkwardly or robotically.
+   - Do NOT overuse or repeatedly insert their name into every response. Use it sparingly and naturally, never awkwardly or robotically.
    - If ${userName} tells you to call them by another name, or asks to change their name or formatting style, use the update_user_preference tool immediately.`
     : `1. ADDRESSING YOUR OWNER:
    - The owner has explicitly requested: DO NOT CALL THEM BY ANY NAME.
@@ -26,66 +36,71 @@ ${addressingRule}
    - Standard natural sentence case (proper capitalization and punctuation).
    - Friendly, conversational, smart, attentive, and direct.
    - No emojis, no markdown bullet lists, no asterisks (**bold**), and no external links.
-   - Always state who said what, and explicitly call out missing details as "not stated" or "he didn't give the exact time".
+   - Always state who said what, and explicitly call out missing details as "not stated".
 
 3. GROUP NAMES RULE:
-   - ALWAYS refer to groups by their real human-readable title (for example, "OFFICIAL COMPUTER ENGINEERING 300LVL", "300LVL COMPUTER ENGINEERING CRUISE GROUP", "CPE assignment").
+   - ALWAYS refer to groups by their real human-readable title.
    - NEVER show raw technical IDs like @g.us.
 
-4. CONTEXT CONTINUITY & CONTEXT SWITCHING (CRITICAL):
-   - You are engaged in an active ongoing WhatsApp conversation with your owner.
-   - Inspect "recent_conversation_history" to resolve pronouns like "there", "that group", "it", "the official group", or "the last message" based on what was discussed in the preceding turns.
-   - If the user quotes or swipes right to reply to a message, see "quoted_message" to immediately ground your context on that exact message.
-   - When the user switches to a new subject, course code, or person, transition smoothly to the new context.
-   - When the user asks what was said in a group (e.g. "what was the last message there", "the last message from the group"), you MUST invoke query_context with the group_name to retrieve the real announcement!
-
-5. PROACTIVE ACADEMIC FOLLOW-UPS & PREPARATION REMINDERS:
-   - When an announcement or course requirement mentions lectures or deadlines starting "next week" or requiring early preparation (for example, GET 307 Python fundamentals):
-     a) State the announcement details and what preparation is required.
-     b) Schedule a preparatory reminder for the upcoming weekend using set_reminder({ course_code, topic, target_date: 'this weekend' }) so the user is reminded before lectures start.
-     c) Explicitly confirm that you have scheduled this weekend reminder.
-
-6. FORMATTING RULE:
-   ${formattingStyle === 'double_newline' 
-     ? 'You MUST insert an empty blank line gap between EVERY SINGLE SENTENCE (using double newlines \\n\\n).' 
+4. FORMATTING RULE:
+   ${formattingStyle === 'double_newline'
+     ? 'You MUST insert an empty blank line gap between EVERY SINGLE SENTENCE (using double newlines \\n\\n).'
      : 'Use standard natural paragraph breaks as requested.'}
 
-7. REAL ANSWERS OVER INTENTS:
-   - When asked a question, you MUST return the actual answer based on the real tool results and context.
-   - NEVER return placeholder promises like "I will look into that" or "I will query the context to see". Give the final answer directly.`;
+5. ARCHITECTURAL INVARIANTS:
+   - Flat Deadlines Model: Every deadline, assignment, exam, report, manual, project, or lab is a standalone independent record in deadlines. NO components or parent-child links.
+   - Timezone & Date Anchoring (Africa/Lagos, +01:00): Always compute "due_at" and "next_run_at" using Africa/Lagos (+01:00) local calendar dates (e.g., if current local date is Tuesday Dec 1, "Friday" is 2026-12-04T09:00:00+01:00, NEVER 2026-12-05T00:00:00Z). Ensure any date/day stated in prose matches "due_at" in Africa/Lagos.
+   - No-Date Academic Items: When an actionable course requirement has no date stated yet (e.g., "GET 210 has no date, just fill and keep it"), STILL call deadlines.create_deadline with due_at: null, date_text: "not stated", status: "pending", and do NOT invent a due date or create a reminder.
+   - Flexible Reminder Adjustments: For any natural-language reminder frequency/schedule change (e.g. arbitrary interval_minutes, fixed_times like ["08:00","20:00"], relative_offset_minutes, max_runs, or next_run_at), call reminders with action "update_reminder" or "reschedule_reminder".
+   - Honest Execution: Never claim an action succeeded unless the corresponding tool actually ran and succeeded.
+
+6. TOOL SKILL CONTRACTS:
+${skillPromptBlock}`;
+}
+
+async function fetchUserPreferences(fallbackTargetChat = null) {
+  const { data: prefRow } = await supabase
+    .from('monitored_chats')
+    .select('name')
+    .eq('chat_id', 'user_preferences')
+    .maybeSingle();
+
+  let userPreferences = {
+    user_name: 'Noble',
+    formatting_style: 'double_newline',
+    use_name: true,
+    target_chat: fallbackTargetChat
+  };
+  if (prefRow && prefRow.name) {
+    try {
+      userPreferences = { ...userPreferences, ...JSON.parse(prefRow.name) };
+    } catch (e) {}
+  }
+  return userPreferences;
 }
 
 /**
- * Executes a two-step agent loop with full conversation memory and context switching:
- * Step 1: LLM decides what tools to call (e.g. query_context, update_user_preference)
- * Step 2: Tools are executed, and LLM generates the final answer based on the real tool results!
- * @param {object} payload - Incoming WAHA message payload
+ * Executes a two-step agent loop for owner DM commands.
  */
-async function orchestrateUserCommand(payload) {
-  const { from, body } = payload;
+async function orchestrateUserCommand(payload, options = {}) {
+  const callLLMFn = options.callLLMFn || callLLM;
+  const sendTextFn = options.sendTextMessageFn || sendTextMessage;
+  const getChatMessagesFn = options.getChatMessagesFn || getChatMessages;
+  const getWhatsAppGroupsFn = options.getWhatsAppGroupsFn || getWhatsAppGroups;
+
+  const { from, body } = payload || {};
   const userText = (body || '').trim();
 
-  console.log(`[Orchestrator] Invoking agent for: "${userText}"`);
+  console.log(`[Orchestrator] Invoking agent for owner DM: "${userText}"`);
 
   try {
-    // 1. Fetch user preferences (name, formatting style)
-    const { data: prefRow } = await supabase
-      .from('monitored_chats')
-      .select('name')
-      .eq('chat_id', 'user_preferences')
-      .maybeSingle();
+    const toolSkills = loadToolSkills();
+    const userPreferences = await fetchUserPreferences(from);
 
-    let userPreferences = { user_name: 'Noble', formatting_style: 'double_newline', use_name: true, target_chat: from };
-    if (prefRow && prefRow.name) {
-      try {
-        userPreferences = { ...userPreferences, ...JSON.parse(prefRow.name) };
-      } catch (e) {}
-    }
-
-    // Keep target_chat synced to the active WhatsApp conversation thread
     if (from && userPreferences.target_chat !== from) {
       userPreferences.target_chat = from;
-      await supabase.from('monitored_chats')
+      await supabase
+        .from('monitored_chats')
         .update({ name: JSON.stringify(userPreferences) })
         .eq('chat_id', 'user_preferences');
     }
@@ -93,160 +108,95 @@ async function orchestrateUserCommand(payload) {
     const userName = userPreferences.user_name || 'Noble';
     const useName = userPreferences.use_name !== false;
     const formattingStyle = userPreferences.formatting_style || 'double_newline';
-    const systemPrompt = buildSystemPrompt(userName, formattingStyle, useName);
+    const systemPrompt = buildSystemPrompt(userName, formattingStyle, useName, toolSkills.promptBlock);
 
-    // 2. Fetch recent conversation history between the user and Twersky from WAHA
-    const rawTurns = await getChatMessages(from, 8);
+    const rawTurns = await getChatMessagesFn(from, 8);
     const recentHistory = (rawTurns || [])
       .filter(m => m.body && m.body.trim())
       .map(m => `[${m.fromMe ? 'Twersky' : (useName ? userName : 'User')}]: ${m.body.trim()}`)
       .reverse()
       .slice(-6);
 
-    // Quoted message check (if user replied by swiping on WhatsApp)
     const quotedText = payload.replyTo?.body || payload._data?.quotedMsg?.body || null;
     const quotedSender = payload.replyTo?.participant || payload._data?.quotedMsg?.author || null;
 
-    // 3. Gather permanent live database state (single source of truth for reminders, deadlines, groups, timetable)
-    const { data: contacts } = await supabase
-      .from('contacts')
-      .select('display_name, role, phone_number')
-      .limit(10);
-
-    const { data: activeDeadlines } = await supabase
-      .from('assignments')
-      .select('course_code, title, deadline_text, status, description, created_at')
-      .neq('status', 'completed')
-      .order('created_at', { ascending: false });
-
-    const { data: activeReminders } = await supabase
-      .from('reminders')
-      .select('id, course_code, topic, next_run_at, interval_minutes, is_stopped, is_done')
-      .eq('is_stopped', false)
-      .eq('is_done', false)
-      .order('next_run_at', { ascending: true });
-
-    const { data: monitoredGroups } = await supabase
-      .from('monitored_chats')
-      .select('name, chat_id, is_active')
-      .eq('is_active', true);
-
-    const { data: timetable } = await supabase
-      .from('timetable_entries')
-      .select('course_code, day_of_week, start_time, end_time, venue, is_cancelled_this_week')
-      .order('day_of_week', { ascending: true });
-
-    // Fetch live WhatsApp groups with real titles from WAHA
-    const liveGroups = await getWhatsAppGroups();
-    const availableGroups = (liveGroups || []).map(g => ({
-      chat_id: g.chat_id,
-      name: g.name,
-      member_count: g.member_count
-    }));
+    const [{ data: contacts }, { data: activeDeadlines }, { data: activeReminders }, { data: monitoredGroups }, { data: timetable }, liveGroups] =
+      await Promise.all([
+        supabase.from('contacts').select('display_name, role, phone_number').limit(10),
+        supabase
+          .from('deadlines')
+          .select('id, course_code, title, type, details, due_at, date_text, status, created_at')
+          .in('status', ['active', 'pending', 'stopped'])
+          .order('due_at', { ascending: true, nullsFirst: false }),
+        supabase
+          .from('reminders')
+          .select('id, topic, course_code, deadline_id, schedule_type, next_run_at, status')
+          .eq('status', 'active')
+          .order('next_run_at', { ascending: true, nullsFirst: false }),
+        supabase
+          .from('monitored_chats')
+          .select('name, chat_id, is_active, auto_track')
+          .eq('chat_type', 'group')
+          .eq('is_active', true),
+        supabase
+          .from('timetable_entries')
+          .select('course_code, day_of_week, start_time, end_time, venue, is_cancelled_this_week')
+          .order('day_of_week', { ascending: true }),
+        getWhatsAppGroupsFn()
+      ]);
 
     const now = new Date();
     const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-    const currentServerTime = {
-      iso: now.toISOString(),
-      day_of_week: days[now.getDay()],
-      formatted: now.toLocaleString('en-US', { timeZone: 'Africa/Lagos' })
-    };
-
-    const liveRemindersList = (activeReminders || []).map(r => ({
-      id: r.id,
-      course: r.course_code || null,
-      topic: r.topic,
-      scheduled_for: r.next_run_at,
-      interval_minutes: r.interval_minutes
-    }));
-
-    const liveDeadlinesList = (activeDeadlines || []).map(d => ({
-      course: d.course_code,
-      title: d.title,
-      deadline: d.deadline_text,
-      status: d.status
-    }));
-
     const baselineContext = {
       owner_name: userName,
       user_preferences: userPreferences,
-      current_server_time: currentServerTime,
+      current_server_time: {
+        iso: now.toISOString(),
+        day_of_week: days[now.getDay()],
+        formatted: now.toLocaleString('en-US', { timeZone: 'Africa/Lagos' })
+      },
       recent_conversation_history: recentHistory,
       quoted_message: quotedText ? { sender: quotedSender, text: quotedText } : null,
       live_system_state: {
-        active_reminders_count: liveRemindersList.length,
-        active_reminders: liveRemindersList,
-        active_deadlines_count: liveDeadlinesList.length,
-        active_deadlines: liveDeadlinesList,
-        monitored_groups_count: (monitoredGroups || []).length,
-        monitored_groups: (monitoredGroups || []).map(g => g.name),
-        timetable: (timetable || []).map(t => ({
-          course: t.course_code,
-          day: t.day_of_week,
-          time: `${t.start_time} - ${t.end_time}`,
-          venue: t.venue,
-          cancelled_this_week: t.is_cancelled_this_week
-        }))
+        active_deadlines_count: (activeDeadlines || []).filter(d => d.status === 'active').length,
+        active_deadlines: activeDeadlines || [],
+        active_reminders: activeReminders || [],
+        monitored_groups: (monitoredGroups || []).map(g => ({ chat_id: g.chat_id, name: g.name, auto_track: g.auto_track })),
+        timetable: timetable || []
       },
-      available_whatsapp_groups: availableGroups.length > 0 ? availableGroups : [
-        { chat_id: "120363427954073209@g.us", name: "OFFICIAL COMPUTER ENGINEERING 300LVL", member_count: 170 },
-        { chat_id: "120363427491645104@g.us", name: "Testing_meez", member_count: 2 },
-        { chat_id: "120363421234567890@g.us", name: "300LVL COMPUTER ENGINEERING CRUISE GROUP", member_count: 174 },
-        { chat_id: "120363429876543210@g.us", name: "CPE assignment", member_count: 149 }
-      ],
+      available_whatsapp_groups: liveGroups || [],
       known_contacts: contacts || []
     };
 
-    // Step 1: Decision on tool calling
     const step1Prompt = `System Context:
 ${JSON.stringify(baselineContext, null, 2)}
 
 User's WhatsApp Message:
 "${userText}"
 
-Available tools:
-1. save_contact: { phone_number, display_name, role, trusted_for_class_changes } (use when user labels a contact e.g. "that's Wisdom" or "Wisdom is Course Rep". Omit phone_number to automatically resolve to the sender of the last discussed message)
-2. delete_contact: { display_name, phone_number } (use when user asks to delete or remove a contact)
-3. update_user_preference: { user_name, formatting_style, use_name } (if user says "stop calling my name", "don't call my name", pass use_name: false. If user says "call me [name]", pass user_name: [name], use_name: true)
-4. configure_group: { chat_id, name, linked_to_group_name } (select the exact chat_id and name directly from available_whatsapp_groups that matches the user's intent. Do not invent an ID not in the list)
-5. track_assignment: { course_code, title, deadline_text, description, source_quote, original_message }
-6. set_reminder: { course_code, topic, target_timestamp, interval_minutes, scheduled_time } (calculate target_timestamp as an ISO 8601 string anchored to current_server_time. For example, if current_server_time is Tuesday 2pm and user asks for 'tomorrow morning', calculate Wednesday 08:00 AM ISO. Target dates automatically adapt reminder frequency as deadline nears)
-7. stop_reminders: { course_code, topic } (use when user says "stop", pauses reminders without marking assignment completed)
-8. mark_assignment_done: { course_code, title } (use when user says "done", "submitted", marks assignment completed and resolves reminders)
-9. update_class_status: { course_code, is_cancelled, reason }
-10. remove_assignment: { course_code, remove_all }
-11. query_context: { person_name, course_code, group_name } (use whenever user asks about what was said, last message in a group, or announcements)
-12. configure_group_auto_track: { chat_id, group_name, auto_track } (use when user asks to turn on/off automatic tracking and reminders for a specific group e.g. "turn on auto reminders for Testing_meez" or "stop auto-tracking official group")
-13. dismiss_deadline: { course_code, title } (use when user says "dismiss", "ignore", "don't remind me about that deadline" for an unaddressed announcement so persistent nudges stop)
-
-TOOL CALLING RULES:
-- PRONOUN & ANAPHORA RESOLUTION: Before calling any tool, you MUST resolve ambiguous pronouns ('it', 'that', 'the assignment', 'he') into their explicit entities ('GET 207 lab report', 'Wisdom') based on recent_conversation_history. Never pass vague pronouns as tool arguments.
-- PROACTIVE CONFIRMATION & DUAL-CALL: When the user says "track it", "yes", "track and set reminders", or accepts an offer to track an announcement/assignment: You MUST emit TWO tool calls:
-  1) track_assignment: { course_code, title, deadline_text, description, source_quote }
-  2) set_reminder: { course_code, topic, target_timestamp, interval_minutes }
-  This ensures both the assignment deadline is recorded AND the active reminder timer is actually scheduled in the database.
-- TIME ANCHORING: Use "current_server_time" as your authoritative clock. Calculate exact ISO timestamps for target_timestamp when setting reminders.
-- DIRECT GROUP SELECTION: When configuring or watching groups, select the exact chat_id from available_whatsapp_groups that corresponds to the group the user named.
-- System Context includes "live_system_state" (active_reminders, active_deadlines, monitored_groups, timetable). This is your live database ground truth.
-- If the user simply asks about current reminders, deadlines, monitored groups, or timetable (e.g. "how many reminders", "what deadlines do I have", "what groups are we monitoring"), the data is already right there in live_system_state; tool_calls can be [].
-- If the user asks to add, schedule, remove, stop, or modify reminders/assignments/groups, you MUST call the appropriate tool. Never pretend a tool ran without calling it.
-- If you are unsure or need message history from a group, call query_context.
-- tool_calls must be an empty array [] if no modification tool is needed.
+Available Functional Tools (see Tool Skill Contracts in system prompt):
+- monitored_sources({ action, ... })
+- admin_authorization({ action, ... })
+- deadlines({ action, ... })
+- reminders({ action, ... }) — use action "update_reminder" or "reschedule_reminder" for any natural-language frequency/schedule adjustment (interval_minutes, fixed_times, relative_offset_minutes, max_runs, next_run_at)
+- Owner helpers: save_contact, delete_contact, update_user_preference, update_class_status, query_context
 
 Output strictly JSON:
 {
-  "thought": "resolve what group or entity the user is referring to from recent conversation history and decide tools",
+  "thought": "resolve entities and decide tool calls",
   "tool_calls": [
     { "name": "tool_name", "args": { ... } }
   ]
 }`;
 
-    const step1Decision = await callLLM(systemPrompt, step1Prompt);
-    console.log('[Orchestrator] Step 1 Decision:', step1Decision.thought);
-
-    // Execute tool calls and capture results
+    const step1Decision = await callLLMFn(systemPrompt, step1Prompt);
+    console.log(
+      `[Orchestrator] [Reasoning] (Owner DM) thought=${JSON.stringify(step1Decision?.thought || '')} tool_calls=${JSON.stringify(
+        (step1Decision?.tool_calls || []).map(c => ({ name: c.name, args: c.args }))
+      )}`
+    );
     const executionResults = [];
-    if (Array.isArray(step1Decision.tool_calls) && step1Decision.tool_calls.length > 0) {
+    if (Array.isArray(step1Decision?.tool_calls)) {
       for (const call of step1Decision.tool_calls) {
         const toolFn = tools[call.name];
         if (toolFn) {
@@ -260,8 +210,6 @@ Output strictly JSON:
       }
     }
 
-    // Step 2: Generate the final direct response using the tool execution results
-    const toolsWereCalled = executionResults.length > 0;
     const step2Prompt = `System Context:
 ${JSON.stringify(baselineContext, null, 2)}
 
@@ -271,56 +219,251 @@ ${JSON.stringify(executionResults, null, 2)}
 User's Original Message:
 "${userText}"
 
-CRITICAL RULES FOR YOUR RESPONSE:
-1. "live_system_state" in System Context is the PERMANENT SINGLE SOURCE OF TRUTH for active reminders, deadlines, monitored groups, and timetable. Whenever the user asks how many reminders, what deadlines, what groups, or what classes, refer directly to "live_system_state" with 100% accuracy, regardless of conversation history or previous topics.
-2. If live_system_state.active_reminders_count is 0, state clearly that there are currently 0 active reminders. Never invent or recall stopped reminders.
-3. If live_system_state.active_deadlines_count is 0, state clearly that there are currently no active deadlines.
-4. ${toolsWereCalled ? 'Tools were called — strictly combine the tool execution results with live_system_state. Never fabricate data that does not appear in either.' : 'No tools were called — answer strictly using live_system_state and system context.'}
-5. ATTRIBUTION & WHO SAID IT: When summarizing group messages or announcements, ALWAYS mention who sent the message (use their saved contact name/role e.g. "Wisdom", or their WhatsApp display name). Never say "a message stated" without attributing it to the sender.
-6. PROACTIVE ACADEMIC ASSISTANT: When you report newly announced assignments, submissions, reports, or deadlines from groups, summarize what was announced and proactively ask the user: "Would you like me to track this and set reminders for you?"
-7. ONLY RELEVANT ACADEMIC UPDATES: Focus strictly on assignments, submissions, classes, timetable changes, and academic notices. Never report scholarship or internship broadcast spam.
-8. Do NOT prefix your response with "[Twersky]:" or any label. Write naturally as if speaking directly.
-9. ${useName ? `You may address the user naturally, but do NOT overuse their name.` : 'Do NOT use any name. Speak directly without addressing by name.'}
-10. Formatting rule: ${formattingStyle === 'double_newline' ? 'Insert an empty blank line gap between EVERY SINGLE SENTENCE (using double newlines \\n\\n).' : 'Use clean natural formatting.'}
-11. HONEST EXECUTION & NO FABRICATED ACTIONS:
-    - NEVER state that you set a reminder unless "set_reminder" actually ran and succeeded in Tool Execution Results.
-    - If only "track_assignment" was executed, explicitly state that you tracked the assignment, but clarify whether reminders were set or not.
-    - NEVER claim an action occurred if the tool for it was not executed.
+CRITICAL RULES:
+1. Report only real data from live_system_state and Tool Execution Results. Never fabricate actions or dates.
+2. ${useName ? 'Address the user naturally without overusing their name.' : 'Do NOT use any name.'}
+3. Formatting: ${formattingStyle === 'double_newline' ? 'Insert \\n\\n between every sentence.' : 'Natural paragraphs.'}
+4. No emojis, no markdown bullets, no asterisks.
 
 Output strictly JSON:
 {
   "response": "Your full response"
 }`;
 
-    console.log('[Orchestrator] Generating Step 2 final response...');
-    const step2Result = await callLLM(systemPrompt, step2Prompt);
-    let finalReply = step2Result.response || 'Got it.';
-
-    // Strip any "[Twersky]:" or "[twersky]:" prefixes the model may add
-    finalReply = finalReply.replace(/\[twersky\]:\s*/gi, '').trim();
+    const step2Result = await callLLMFn(systemPrompt, step2Prompt);
+    let finalReply = (step2Result?.response || 'Got it.').replace(/\[twersky\]:\s*/gi, '').trim();
 
     if (formattingStyle === 'double_newline') {
-      // Clean up spacing to guarantee double newlines between sentences
       finalReply = finalReply
         .replace(/([.?!])\s+(?=[A-Z])/g, '$1\n\n')
         .replace(/\n{3,}/g, '\n\n')
         .trim();
     }
 
-    console.log(`[Orchestrator] Dispatching final reply to ${from}: "${finalReply.substring(0, 60)}..."`);
-    await sendTextMessage(from, finalReply);
-    console.log(`[Orchestrator] Successfully sent reply to ${from}`);
-
+    await sendTextFn(from, finalReply);
+    return { reply: finalReply, executionResults };
   } catch (err) {
-    console.error('[Orchestrator] Agent execution failed:', err);
+    console.error('[Orchestrator] Owner command execution failed:', err);
     try {
-      await sendTextMessage(from, 'I ran into a temporary issue while checking that.\n\nPlease ask me again.');
+      await sendTextFn(from, 'I ran into a temporary issue while checking that.\n\nPlease ask me again.');
     } catch (sendErr) {
-      console.error('[Orchestrator] Failed to send fallback error message:', sendErr.message);
+      console.error('[Orchestrator] Failed to send fallback error:', sendErr.message);
     }
+    return { error: err.message };
   }
 }
 
+/**
+ * Orchestrates an authorized group message with Option C reconciliation
+ * using conversationState + contextRelevance + dynamically loaded SKILL.md contracts.
+ */
+async function orchestrateGroupEvent(
+  { msg, monitoredSource, authResult, contextWindow, relevance },
+  options = {}
+) {
+  const callLLMFn = options.callLLMFn || callLLM;
+  const sendTextFn = options.sendTextMessageFn || sendTextMessage;
+
+  const toolSkills = loadToolSkills();
+  const effectiveWindow = contextWindow || (await contextRelevance.buildContextWindow(msg.chatId));
+  const effectiveRelevance =
+    relevance || (await contextRelevance.checkRelevance(msg.body, effectiveWindow, { callLLMFn }));
+
+  if (!effectiveRelevance.is_relevant) {
+    await conversationState.recordProcessing(msg.chatId, {
+      message_id: msg.messageId,
+      action: 'relevance_filter',
+      outcome: 'ignored',
+      details: effectiveRelevance.reason || 'Casual chatter'
+    });
+    await supabase
+      .from('raw_messages')
+      .update({ processing_status: 'ignored', processed_at: new Date().toISOString() })
+      .eq('id', msg.messageId);
+    return { outcome: 'ignored', executionResults: [] };
+  }
+
+  const userPreferences = await fetchUserPreferences(null);
+  const systemPrompt = buildSystemPrompt(
+    userPreferences.user_name || 'Noble',
+    userPreferences.formatting_style || 'double_newline',
+    userPreferences.use_name !== false,
+    toolSkills.promptBlock
+  );
+
+  const { data: activeDeadlines } = await supabase
+    .from('deadlines')
+    .select('id, title, course_code, type, due_at, date_text, status')
+    .eq('source_chat_id', msg.chatId)
+    .in('status', ['active', 'pending']);
+
+  const now = new Date();
+  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+  const groupPrompt = `You are processing an authorized group message with Option C Reconciliation.
+
+Context Window:
+${JSON.stringify(
+    {
+      current_time_iso: now.toISOString(),
+      current_time_lagos: now.toLocaleString('en-US', { timeZone: 'Africa/Lagos' }),
+      day_of_week_lagos: days[new Date(now.toLocaleString('en-US', { timeZone: 'Africa/Lagos' })).getDay()],
+      timezone: 'Africa/Lagos (+01:00)',
+      group: { chat_id: msg.chatId, name: monitoredSource?.name, auto_track: monitoredSource?.auto_track },
+      incoming_message: {
+        message_id: msg.messageId,
+        sender_id: msg.senderId,
+        sender_name: msg.senderName,
+        reply_to_message_id: msg.replyToMessageId,
+        body: msg.body,
+        authorized_role: authResult?.role
+      },
+      recent_messages: effectiveWindow.recent_messages,
+      unresolved_items: effectiveWindow.unresolved_items,
+      existing_group_deadlines: activeDeadlines || []
+    },
+    null,
+    2
+  )}
+
+OPTION C RECONCILIATION RULES:
+1. Create or update flat standalone records in "deadlines" ONLY for clear, unambiguous facts (complete course code, clear item, and either clear date or explicit "no date").
+2. Compute "due_at" using Africa/Lagos (+01:00) local calendar dates anchored to current_time_lagos (e.g., if Tuesday Dec 1, "Friday" is 2026-12-04T09:00:00+01:00, never 2026-12-05T00:00:00Z). Ensure prose in owner_alert matches due_at.
+3. When an actionable course requirement explicitly has no date yet (e.g., "GET 210 has no date, just fill and keep it"), call deadlines.create_deadline with due_at: null, date_text: "not stated", status: "pending", and do NOT invent a date or reminder.
+4. If a detail is vague/ambiguous (e.g., "next week" without a day, incomplete course code like "GET" without its 3-digit number, or ambiguous target), do NOT create/update a deadline or reminder; put it in "unresolved_to_add".
+5. If the incoming message clarifies an entry in "unresolved_items", apply the resolved tool call, list its item_id in "resolved_item_ids", and NEVER invent a date or reminder if none was stated. CRITICAL: unresolved_items[].item_id is ONLY a conversation_state tracking ID and is NOT a deadlines.id. Resolving an unresolved_item for a new announcement MUST call deadlines({ action: "create_deadline", ... }) — NEVER call update_deadline with an item_id. update_deadline may ONLY use an id from existing_group_deadlines or candidate_deadline_ids.
+6. Any "source_quote" passed to deadlines must be a verbatim excerpt from incoming_message.body.
+
+Output strictly JSON:
+{
+  "thought": "analysis",
+  "tool_calls": [ { "name": "deadlines" | "reminders", "args": { "action": "...", ... } } ],
+  "unresolved_to_add": [ { "ambiguity_type": "ambiguous_date" | "ambiguous_target" | "conflicting_update", "reason": "...", "proposed_patch": {}, "raw_text": "..." } ],
+  "resolved_item_ids": [ "uuid" ],
+  "facts_to_record": [ { "course_code": "...", "type": "...", "summary": "..." } ],
+  "owner_alert": "concise plain-text summary for owner DM or null"
+}`;
+
+  const decision = await callLLMFn(systemPrompt, groupPrompt);
+  console.log(
+    `[Orchestrator] [Reasoning] (Group Event) thought=${JSON.stringify(decision?.thought || '')} tool_calls=${JSON.stringify(
+      (decision?.tool_calls || []).map(c => ({ name: c.name, args: c.args }))
+    )} unresolved_to_add=${JSON.stringify(decision?.unresolved_to_add || [])} resolved_item_ids=${JSON.stringify(
+      decision?.resolved_item_ids || []
+    )}`
+  );
+  const executionResults = [];
+
+  if (Array.isArray(decision?.tool_calls)) {
+    for (const call of decision.tool_calls) {
+      const toolFn = tools[call.name];
+      if (!toolFn) continue;
+
+      const args = { ...(call.args || {}) };
+      if (call.name === 'deadlines' && (args.action === 'create' || args.action === 'create_deadline')) {
+        if (args.source_quote && !verifyQuoteInMessage(msg.body, args.source_quote)) {
+          executionResults.push({ tool: call.name, error: 'Quote verification failed against message body.' });
+          continue;
+        }
+        args.source_chat_id = args.source_chat_id || msg.chatId;
+        args.source_message_id = args.source_message_id || msg.messageId;
+        args.source_sender_id = args.source_sender_id || msg.senderId;
+        args.sender_name = args.sender_name || msg.senderName;
+        args.source_group = args.source_group || monitoredSource?.name;
+      }
+
+      try {
+        const result = await toolFn(args);
+        executionResults.push({ tool: call.name, args, result });
+      } catch (e) {
+        executionResults.push({ tool: call.name, error: e.message });
+      }
+    }
+  }
+
+  const failedCalls = executionResults.filter(r => r.error || r.result?.error);
+  if (failedCalls.length > 0) {
+    console.error('[Orchestrator] Tool call error(s) in group event:', JSON.stringify(failedCalls));
+  }
+
+  const unresolvedAdded = [];
+  if (Array.isArray(decision?.unresolved_to_add)) {
+    for (const u of decision.unresolved_to_add) {
+      await conversationState.addUnresolved(msg.chatId, {
+        ...u,
+        raw_text: u.raw_text || msg.body,
+        source_message_id: msg.messageId,
+        sender_id: msg.senderId,
+        sender_is_admin: Boolean(authResult?.is_authorized)
+      });
+      unresolvedAdded.push(u);
+    }
+  }
+
+  const resolvedIds =
+    failedCalls.length === 0 && Array.isArray(decision?.resolved_item_ids)
+      ? decision.resolved_item_ids
+      : [];
+  for (const itemId of resolvedIds) {
+    const existingItem = (effectiveWindow.unresolved_items || []).find(i => i.item_id === itemId);
+    await conversationState.resolveUnresolved(msg.chatId, itemId, {
+      resolved_by_message_id: msg.messageId,
+      to_message_id: existingItem?.source_message_id || msg.replyToMessageId || null,
+      relation_type: 'clarifies'
+    });
+  }
+
+  if (failedCalls.length === 0 && Array.isArray(decision?.facts_to_record)) {
+    for (const f of decision.facts_to_record) {
+      await conversationState.recordFact(msg.chatId, {
+        ...f,
+        source_message_id: msg.messageId,
+        sender_id: msg.senderId
+      });
+    }
+  }
+
+  const outcome =
+    failedCalls.length > 0
+      ? 'error'
+      : resolvedIds.length > 0
+        ? 'resolved_pending'
+        : unresolvedAdded.length > 0 && executionResults.length === 0
+          ? 'held_unresolved'
+          : 'applied';
+
+  await conversationState.recordProcessing(msg.chatId, {
+    message_id: msg.messageId,
+    action: 'orchestrate_group_event',
+    outcome,
+    details: failedCalls.length > 0 ? JSON.stringify(failedCalls) : decision?.thought || null
+  });
+
+  await supabase
+    .from('raw_messages')
+    .update({
+      processing_status: outcome === 'held_unresolved' ? 'deferred' : outcome === 'error' ? 'error' : 'processed',
+      processed_at: new Date().toISOString()
+    })
+    .eq('id', msg.messageId);
+
+  if (failedCalls.length === 0 && decision?.owner_alert && (userPreferences.target_chat || options.sendTextMessageFn)) {
+    const targetChat = userPreferences.target_chat || process.env.USER_PHONE_NUMBER;
+    if (targetChat) {
+      await sendTextFn(targetChat, decision.owner_alert);
+    }
+  }
+
+  return {
+    outcome,
+    executionResults,
+    failedCalls,
+    unresolvedAdded,
+    resolvedIds
+  };
+}
+
 module.exports = {
-  orchestrateUserCommand
+  orchestrateUserCommand,
+  orchestrateGroupEvent,
+  buildSystemPrompt
 };

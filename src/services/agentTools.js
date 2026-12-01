@@ -1,19 +1,119 @@
 const supabase = require('../db/client');
 const { verifyQuoteInMessage } = require('../utils/helpers');
 const { getWhatsAppGroups, getChatMessages } = require('./waha');
-const { calculateEscalatingInterval } = require('./reminderScheduler');
+const monitoredSources = require('../tools/monitoredSources');
+const adminAuthorization = require('../tools/adminAuthorization');
+const deadlinesTool = require('../tools/deadlines');
+const remindersTool = require('../tools/reminders');
 
 /**
- * Registry of tools available to the LLM Orchestrator
+ * Dispatches an action against one of the 4 functional v2 tool modules.
+ */
+async function dispatchToolAction(moduleObj, actionMap, { action, ...params } = {}) {
+  if (!action) {
+    return { error: 'action is required.' };
+  }
+  const fn = actionMap[action] || moduleObj[action];
+  if (typeof fn !== 'function') {
+    return { error: `Unknown action: ${action}` };
+  }
+  return fn(params);
+}
+
+/**
+ * Registry of tools available to the LLM Orchestrator.
+ * Exposes the 4 v2 functional tools (monitored_sources, admin_authorization,
+ * deadlines, reminders) + owner preference/contact/context helpers.
  */
 const tools = {
-  /**
-   * Label a phone number/contact with a name and academic role
-   */
+  // ─── 4 Functional v2 Tools ─────────────────────────────────────────────────
+  async monitored_sources(args = {}) {
+    return dispatchToolAction(
+      monitoredSources,
+      {
+        list_available_groups: monitoredSources.list_available_groups,
+        list_monitored: monitoredSources.list_monitored,
+        add_source: monitoredSources.add_source,
+        update_source: monitoredSources.update_source,
+        remove_source: monitoredSources.remove_source
+      },
+      args
+    );
+  },
+
+  async admin_authorization(args = {}) {
+    return dispatchToolAction(
+      adminAuthorization,
+      {
+        sync_group_admins: adminAuthorization.sync_group_admins,
+        check_authorization: adminAuthorization.check_authorization,
+        grant_member: adminAuthorization.grant_member,
+        revoke_member: adminAuthorization.revoke_member,
+        list_authorized: adminAuthorization.list_authorized
+      },
+      args
+    );
+  },
+
+  async deadlines(args = {}) {
+    return dispatchToolAction(
+      deadlinesTool,
+      {
+        create: deadlinesTool.create_deadline,
+        create_deadline: deadlinesTool.create_deadline,
+        get: deadlinesTool.get_deadline,
+        get_deadline: deadlinesTool.get_deadline,
+        update: deadlinesTool.update_deadline,
+        update_deadline: deadlinesTool.update_deadline,
+        list: deadlinesTool.list_deadlines,
+        list_deadlines: deadlinesTool.list_deadlines,
+        search: deadlinesTool.search_deadlines,
+        search_deadlines: deadlinesTool.search_deadlines,
+        mark_done: p => deadlinesTool.set_deadline_status(p.id, 'done'),
+        stop: p => deadlinesTool.set_deadline_status(p.id, 'stopped'),
+        dismiss: p => deadlinesTool.set_deadline_status(p.id, 'dismissed'),
+        cancel: p => deadlinesTool.set_deadline_status(p.id, 'cancelled'),
+        set_status: deadlinesTool.set_deadline_status,
+        set_deadline_status: deadlinesTool.set_deadline_status,
+        delete: deadlinesTool.delete_deadline,
+        delete_deadline: deadlinesTool.delete_deadline
+      },
+      args
+    );
+  },
+
+  async reminders(args = {}) {
+    return dispatchToolAction(
+      remindersTool,
+      {
+        create: remindersTool.create_reminder,
+        create_reminder: remindersTool.create_reminder,
+        get: remindersTool.get_reminder,
+        get_reminder: remindersTool.get_reminder,
+        update: remindersTool.update_reminder,
+        update_reminder: remindersTool.update_reminder,
+        reschedule: remindersTool.reschedule_reminder,
+        reschedule_reminder: remindersTool.reschedule_reminder,
+        pause: remindersTool.pause_reminder,
+        pause_reminder: remindersTool.pause_reminder,
+        resume: remindersTool.resume_reminder,
+        resume_reminder: remindersTool.resume_reminder,
+        stop: remindersTool.cancel_reminder,
+        cancel: remindersTool.cancel_reminder,
+        cancel_reminder: remindersTool.cancel_reminder,
+        complete: remindersTool.complete_reminder,
+        complete_reminder: remindersTool.complete_reminder,
+        list: remindersTool.list_reminders,
+        list_reminders: remindersTool.list_reminders
+      },
+      args
+    );
+  },
+
+  // ─── Owner Preference, Contact & Context Helpers ───────────────────────────
   async save_contact({ phone_number, display_name, role, trusted_for_class_changes = false }) {
     let cleanPhone = (phone_number || '').replace(/[^0-9]/g, '');
 
-    // If phone number is omitted (e.g. user says "save that number as Wisdom"), grab sender from latest raw message
     if (!cleanPhone) {
       const { data: latestMsg } = await supabase
         .from('raw_messages')
@@ -43,9 +143,6 @@ const tools = {
     return { success: true, contact: data[0] };
   },
 
-  /**
-   * Delete or remove a stored contact by name or phone number
-   */
   async delete_contact({ display_name, phone_number }) {
     let query = supabase.from('contacts').delete();
 
@@ -63,9 +160,6 @@ const tools = {
     return { success: true, deleted: data };
   },
 
-  /**
-   * Update the owner's personal preferences (preferred name, response formatting style, name usage)
-   */
   async update_user_preference({ user_name, formatting_style, use_name }) {
     const { data: prefRow } = await supabase
       .from('monitored_chats')
@@ -78,9 +172,7 @@ const tools = {
       try { current = { ...current, ...JSON.parse(prefRow.name) }; } catch (e) {}
     }
 
-    if (typeof use_name === 'boolean') {
-      current.use_name = use_name;
-    }
+    if (typeof use_name === 'boolean') current.use_name = use_name;
     if (user_name !== undefined) {
       if (user_name === '' || user_name === null) {
         current.use_name = false;
@@ -91,7 +183,6 @@ const tools = {
     }
     if (formatting_style) current.formatting_style = formatting_style.trim();
 
-    // Use UPDATE if row already exists, INSERT only if not — avoids upsert conflict key mismatches
     let data, error;
     if (prefRow) {
       ({ data, error } = await supabase
@@ -102,7 +193,7 @@ const tools = {
     } else {
       ({ data, error } = await supabase
         .from('monitored_chats')
-        .insert({ chat_id: 'user_preferences', name: JSON.stringify(current), is_active: false })
+        .insert({ chat_id: 'user_preferences', name: JSON.stringify(current), chat_type: 'preferences', is_active: false })
         .select());
     }
 
@@ -120,335 +211,7 @@ const tools = {
     return { success: true, preferences: current };
   },
 
-  /**
-   * Monitor or link groups (e.g. class group, youth group, crew group)
-   */
-  async configure_group({ chat_id, name, linked_to_group_name }) {
-    let targetChatId = null;
-    let targetName = (name || '').trim();
-
-    // 1. Fetch live groups that the bot currently participates in on WhatsApp
-    const liveGroups = await getWhatsAppGroups();
-
-    // 2. Direct semantic selection: If LLM selected the exact chat_id from available groups
-    if (chat_id && chat_id.endsWith('@g.us')) {
-      const directMatch = (liveGroups || []).find(g => g.chat_id === chat_id);
-      if (directMatch) {
-        targetChatId = directMatch.chat_id;
-        targetName = targetName || directMatch.name;
-      }
-    }
-
-    // 3. Match by group title against live groups (normalized)
-    if (!targetChatId && targetName && liveGroups && liveGroups.length > 0) {
-      const cleanTarget = targetName.toLowerCase().replace(/[^a-z0-9]/g, '');
-      const matched = liveGroups.find(g => {
-        const cleanG = (g.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-        return cleanG.includes(cleanTarget) || cleanTarget.includes(cleanG);
-      });
-      if (matched) {
-        targetChatId = matched.chat_id;
-        targetName = matched.name;
-      }
-    }
-
-    // 4. Check if already known in monitored_chats by title
-    if (!targetChatId && targetName) {
-      const { data: existing } = await supabase
-        .from('monitored_chats')
-        .select('chat_id, name')
-        .ilike('name', `%${targetName}%`)
-        .maybeSingle();
-      if (existing) {
-        targetChatId = existing.chat_id;
-        targetName = existing.name || targetName;
-      }
-    }
-
-    if (!targetChatId) {
-      return {
-        error: `Could not find a group matching "${targetName || chat_id}". Please ensure the bot's second line is added to that group.`
-      };
-    }
-
-    let linked_chat_id = null;
-    if (linked_to_group_name) {
-      const { data: parent } = await supabase
-        .from('monitored_chats')
-        .select('chat_id')
-        .ilike('name', `%${linked_to_group_name}%`)
-        .maybeSingle();
-      if (parent) linked_chat_id = parent.chat_id;
-    }
-
-    const { data, error } = await supabase
-      .from('monitored_chats')
-      .upsert({
-        chat_id: targetChatId,
-        name: targetName || 'Group Chat',
-        is_active: true,
-        linked_chat_id
-      })
-      .select();
-
-    if (error) return { error: error.message };
-    return { success: true, group: data[0] };
-  },
-
-  /**
-   * Toggles automatic tracking & reminders for a specific group
-   */
-  async configure_group_auto_track({ chat_id, group_name, auto_track = true }) {
-    let targetChatId = chat_id;
-    if (!targetChatId && group_name) {
-      const { data: matched } = await supabase
-        .from('monitored_chats')
-        .select('chat_id, name')
-        .ilike('name', `%${group_name}%`)
-        .maybeSingle();
-      if (matched) targetChatId = matched.chat_id;
-    }
-
-    if (!targetChatId) {
-      return { error: 'Please specify which group to configure auto-tracking for.' };
-    }
-
-    const { data: prefRow } = await supabase
-      .from('monitored_chats')
-      .select('name')
-      .eq('chat_id', 'user_preferences')
-      .maybeSingle();
-
-    let prefs = {};
-    if (prefRow && prefRow.name) {
-      try { prefs = JSON.parse(prefRow.name); } catch(e) {}
-    }
-
-    let autoGroups = Array.isArray(prefs.auto_track_groups) ? prefs.auto_track_groups : ['120363427954073209@g.us'];
-    if (auto_track) {
-      if (!autoGroups.includes(targetChatId)) autoGroups.push(targetChatId);
-    } else {
-      autoGroups = autoGroups.filter(id => id !== targetChatId);
-    }
-
-    prefs.auto_track_groups = autoGroups;
-
-    await supabase
-      .from('monitored_chats')
-      .update({ name: JSON.stringify(prefs) })
-      .eq('chat_id', 'user_preferences');
-
-    return {
-      success: true,
-      chat_id: targetChatId,
-      auto_track: Boolean(auto_track),
-      message: `Auto-tracking ${auto_track ? 'enabled' : 'disabled'} for ${targetChatId}.`
-    };
-  },
-
-  /**
-   * Dismiss an untracked assignment announcement (stop nagging/nudges)
-   */
-  async dismiss_deadline({ course_code, title }) {
-    let query = supabase.from('assignments').update({ status: 'dismissed' }).eq('status', 'pending');
-    if (course_code) {
-      query = query.ilike('course_code', `%${course_code}%`);
-    } else if (title) {
-      query = query.ilike('title', `%${title}%`);
-    }
-
-    const { data, error } = await query.select();
-    if (error) return { error: error.message };
-
-    return {
-      success: true,
-      message: 'Deadline dismissed. You will not receive further nudges for this.',
-      dismissed_count: data?.length || 0
-    };
-  },
-
-  /**
-   * Mark an assignment as completed ("done") and resolve its reminders
-   */
-  async mark_assignment_done({ course_code, title }) {
-    let query = supabase.from('assignments').update({ status: 'completed' });
-    let reminderQuery = supabase.from('reminders').update({ is_done: true }).eq('is_done', false);
-
-    // Filter out placeholder strings
-    const cleanCourse = (course_code && !['general', 'null', 'none'].includes(course_code.toLowerCase())) 
-      ? course_code.toUpperCase().trim() 
-      : null;
-
-    if (cleanCourse) {
-      query = query.ilike('course_code', `%${cleanCourse}%`);
-      reminderQuery = reminderQuery.ilike('course_code', `%${cleanCourse}%`);
-    } else if (title) {
-      query = query.ilike('title', `%${title}%`);
-      reminderQuery = reminderQuery.ilike('topic', `%${title}%`);
-    } else {
-      // If user simply said "done" without specific course/title, resolve all currently active reminders
-      reminderQuery = reminderQuery.eq('is_stopped', false);
-    }
-
-    const { data: updatedAssignments } = await query.select();
-    const { data: updatedReminders } = await reminderQuery.select();
-
-    return {
-      success: true,
-      message: 'Assignment marked as completed and reminders resolved.',
-      completed_assignments: updatedAssignments?.length || 0,
-      completed_reminders: updatedReminders?.length || 0
-    };
-  },
-
-  /**
-   * Save or update an assignment or deadline
-   * Strict Rule: Validates that source_quote is a verbatim excerpt
-   */
-  async track_assignment({ course_code, title, deadline_text, description, source_quote, original_message }) {
-    if (source_quote && original_message) {
-      const isValid = verifyQuoteInMessage(original_message, source_quote);
-      if (!isValid) {
-        return {
-          error: 'Quote verification failed. The claimed detail was not found verbatim in the message.'
-        };
-      }
-    }
-
-    const { data, error } = await supabase
-      .from('assignments')
-      .insert({
-        course_code: course_code ? course_code.toUpperCase() : null,
-        title: title || `${course_code} Assignment`,
-        deadline_text: deadline_text || 'not stated',
-        description: description || null,
-        source_quote: source_quote || null,
-        status: 'pending'
-      })
-      .select();
-
-    if (error) return { error: error.message };
-    return { success: true, assignment: data[0] };
-  },
-
-  /**
-   * Schedule or update a reminder
-   */
-  async set_reminder({ course_code, topic, interval_minutes, scheduled_time, target_date, target_timestamp }) {
-    let nextRun = new Date();
-
-    // 1. Direct semantic ISO timestamp from LLM
-    if (target_timestamp) {
-      const parsedIso = new Date(target_timestamp);
-      if (!isNaN(parsedIso.getTime())) {
-        nextRun = parsedIso;
-      }
-    } else if (target_date) {
-      const str = target_date.toLowerCase().trim();
-      const numMap = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
-
-      // "in X months" / "in four months time" / "next two months"
-      const monthsMatch = str.match(/(?:in\s+(?:the\s+next\s+)?|next\s+)?(\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\s+months?(?:\s+(?:time|from\s+now))?/i);
-      if (monthsMatch) {
-        const count = parseInt(monthsMatch[1]) || numMap[monthsMatch[1].toLowerCase()] || 1;
-        nextRun.setMonth(nextRun.getMonth() + count);
-        nextRun.setHours(9, 0, 0, 0);
-
-      // "next week" (plain — must come before the weeks regex so "next week" isn't swallowed)
-      } else if (/^next\s+week$/.test(str) || str === 'next week') {
-        nextRun.setDate(nextRun.getDate() + 7);
-        nextRun.setHours(9, 0, 0, 0);
-
-      // "in X weeks" / "next two weeks" / "in the next X weeks"
-      } else if (str.match(/(?:in\s+(?:the\s+next\s+)?|next\s+)?(\d+|one|two|three|four|five|six|seven|eight)\s+weeks?(?:\s+(?:time|from\s+now))?/i)) {
-        const wMatch = str.match(/(?:in\s+(?:the\s+next\s+)?|next\s+)?(\d+|one|two|three|four|five|six|seven|eight)\s+weeks?/i);
-        const count = parseInt(wMatch[1]) || numMap[wMatch[1].toLowerCase()] || 1;
-        nextRun.setDate(nextRun.getDate() + count * 7);
-        nextRun.setHours(9, 0, 0, 0);
-
-      // "in X days" / "in the next X days" / "X days from now"
-      } else if (str.match(/(?:in\s+(?:the\s+next\s+)?)?(\d+|one|two|three|four|five|six|seven)\s+days?(?:\s+from\s+now)?/i)) {
-        const dMatch = str.match(/(?:in\s+(?:the\s+next\s+)?)?(\d+|one|two|three|four|five|six|seven)\s+days?(?:\s+from\s+now)?/i);
-        const count = parseInt(dMatch[1]) || numMap[dMatch[1].toLowerCase()] || 2;
-        nextRun.setDate(nextRun.getDate() + count);
-        nextRun.setHours(9, 0, 0, 0);
-
-      // "in X hours"
-      } else if (str.match(/in\s+(\d+|one|two|three|four|five)\s+hours?/i)) {
-        const hMatch = str.match(/in\s+(\d+|one|two|three|four|five)\s+hours?/i);
-        const count = parseInt(hMatch[1]) || numMap[hMatch[1].toLowerCase()] || 1;
-        nextRun.setHours(nextRun.getHours() + count);
-
-      // "tomorrow" / "morrow"
-      } else if (str.includes('tomorrow') || str.includes('morrow')) {
-        nextRun.setDate(nextRun.getDate() + 1);
-        nextRun.setHours(8, 0, 0, 0);
-
-      // "weekend" / "saturday" / "sunday"
-      } else if (str.includes('weekend') || str.includes('sunday') || str.includes('saturday')) {
-        const day = nextRun.getDay();
-        const daysUntilSunday = (7 - day) % 7 || 7;
-        nextRun.setDate(nextRun.getDate() + daysUntilSunday);
-        nextRun.setHours(12, 0, 0, 0);
-
-      // ISO / standard date string
-      } else {
-        const parsed = new Date(target_date);
-        if (!isNaN(parsed.getTime())) {
-          nextRun = parsed;
-        } else {
-          nextRun.setMinutes(nextRun.getMinutes() + (interval_minutes || 60));
-        }
-      }
-    } else {
-      nextRun.setMinutes(nextRun.getMinutes() + (interval_minutes || 60));
-    }
-
-    // Adaptive urgency interval: dynamically escalate as target approaches if not explicitly specified
-    const effectiveInterval = interval_minutes || calculateEscalatingInterval(60, nextRun.toISOString());
-
-    // Always deactivate existing active reminders for this topic or course so old intervals don't collide
-    let oldQuery = supabase.from('reminders').update({ is_stopped: true }).eq('is_stopped', false);
-    if (course_code) {
-      oldQuery = oldQuery.ilike('course_code', `%${course_code}%`);
-    } else if (topic) {
-      oldQuery = oldQuery.ilike('topic', `%${topic}%`);
-    }
-    await oldQuery;
-
-    let linkedAssignmentId = null;
-    if (course_code) {
-      const { data: matchedAssign } = await supabase
-        .from('assignments')
-        .select('id')
-        .ilike('course_code', `%${course_code}%`)
-        .neq('status', 'completed')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-      if (matchedAssign) linkedAssignmentId = matchedAssign.id;
-    }
-
-    const { data, error } = await supabase
-      .from('reminders')
-      .insert({
-        assignment_id: linkedAssignmentId,
-        course_code: course_code ? course_code.toUpperCase() : null,
-        topic: topic || 'Review deadline',
-        interval_minutes: effectiveInterval,
-        scheduled_times: scheduled_time ? [scheduled_time] : null,
-        next_run_at: nextRun.toISOString()
-      })
-      .select();
-
-    if (error) return { error: error.message };
-    return { success: true, reminder: data[0] };
-  },
-
-  /**
-   * Cancel, move, or restore a class
-   */
-  async update_class_status({ course_code, is_cancelled, reason }) {
+  async update_class_status({ course_code, is_cancelled }) {
     const code = (course_code || '').toUpperCase();
     const { data, error } = await supabase
       .from('timetable_entries')
@@ -456,16 +219,17 @@ const tools = {
       .ilike('course_code', `%${code}%`)
       .select();
 
-    // If cancelled, pause associated reminders
     if (is_cancelled) {
       await supabase
-        .from('reminders')
-        .update({ is_stopped: true })
+        .from('deadlines')
+        .update({ status: 'stopped' })
+        .eq('status', 'active')
         .ilike('course_code', `%${code}%`);
     } else {
       await supabase
-        .from('reminders')
-        .update({ is_stopped: false })
+        .from('deadlines')
+        .update({ status: 'active' })
+        .eq('status', 'stopped')
         .ilike('course_code', `%${code}%`);
     }
 
@@ -473,90 +237,40 @@ const tools = {
     return { success: true, updated: data };
   },
 
-  /**
-   * Stop active reminders ("stop")
-   */
-  async stop_reminders({ course_code, topic }) {
-    let query = supabase.from('reminders').update({ is_stopped: true }).eq('is_stopped', false);
-
-    const cleanCourse = (course_code && !['general', 'null', 'none'].includes(course_code.toLowerCase())) 
-      ? course_code.toUpperCase().trim() 
-      : null;
-
-    if (cleanCourse) {
-      query = query.ilike('course_code', `%${cleanCourse}%`);
-    } else if (topic) {
-      query = query.ilike('topic', `%${topic}%`);
-    }
-    // If neither is specified, stops all active reminders
-    const { data, error } = await query.select();
-    if (error) return { error: error.message };
-    return { success: true, stopped_count: data?.length || 0 };
-  },
-
-  /**
-   * Delete or clear assignments/deadlines when the user asks to remove them
-   */
-  async remove_assignment({ course_code, remove_all = false }) {
-    let query = supabase.from('assignments').delete();
-    if (remove_all) {
-      query = query.neq('id', '00000000-0000-0000-0000-000000000000'); // delete all
-    } else if (course_code) {
-      query = query.ilike('course_code', `%${course_code.toUpperCase()}%`);
-    } else {
-      // delete the latest one
-      const { data: latest } = await supabase.from('assignments').select('id').order('created_at', { ascending: false }).limit(1);
-      if (latest && latest[0]) {
-        query = query.eq('id', latest[0].id);
-      }
-    }
-
-    const { data, error } = await query.select();
-    if (error) return { error: error.message };
-    return { success: true, removed_count: data?.length || 0 };
-  },
-
-  /**
-   * Search past messages, announcements, deadlines, payments, and reactions
-   */
-  async query_context({ person_name, course_code, group_name, query_type = 'general' }) {
+  async query_context({ group_name } = {}) {
     const results = {};
-
     let targetChatId = null;
 
     if (group_name) {
-      // 1. Find group chat_id in monitored_chats
       const { data: group } = await supabase
         .from('monitored_chats')
         .select('chat_id, name')
+        .neq('chat_id', 'user_preferences')
         .ilike('name', `%${group_name.trim()}%`)
         .maybeSingle();
 
       if (group) {
         targetChatId = group.chat_id;
       } else {
-        // Search live WhatsApp groups by title
         const liveGroups = await getWhatsAppGroups();
-        const matched = liveGroups.find(g => 
-          g.name.toLowerCase().includes(group_name.toLowerCase()) || 
-          group_name.toLowerCase().includes(g.name.toLowerCase())
+        const matched = liveGroups.find(
+          g =>
+            g.name.toLowerCase().includes(group_name.toLowerCase()) ||
+            group_name.toLowerCase().includes(g.name.toLowerCase())
         );
         if (matched) targetChatId = matched.chat_id;
       }
     } else {
-      // Default to the first active monitored group if one exists
       const { data: firstMonitored } = await supabase
         .from('monitored_chats')
         .select('chat_id, name')
         .eq('is_active', true)
+        .eq('chat_type', 'group')
         .limit(1)
         .maybeSingle();
-      if (firstMonitored) {
-        targetChatId = firstMonitored.chat_id;
-      }
+      if (firstMonitored) targetChatId = firstMonitored.chat_id;
     }
 
-    // Fetch messages from Supabase raw_messages (only from monitored groups)
     let msgQuery = supabase
       .from('raw_messages')
       .select('body, sender_id, sender_name, timestamp, created_at, chat_id')
@@ -565,20 +279,9 @@ const tools = {
 
     if (targetChatId) {
       msgQuery = msgQuery.eq('chat_id', targetChatId);
-    } else {
-      const { data: activeMonitored } = await supabase
-        .from('monitored_chats')
-        .select('chat_id')
-        .eq('is_active', true);
-      const activeIds = (activeMonitored || []).map(g => g.chat_id).filter(id => id && id.endsWith('@g.us'));
-      if (activeIds.length > 0) {
-        msgQuery = msgQuery.in('chat_id', activeIds);
-      }
     }
 
     let { data: messages } = await msgQuery;
-
-    // If local database has no messages for this group, query live WAHA chat messages directly
     if ((!messages || messages.length === 0) && targetChatId) {
       const liveChatMsgs = await getChatMessages(targetChatId, 15);
       if (liveChatMsgs && liveChatMsgs.length > 0) {
@@ -592,7 +295,6 @@ const tools = {
       }
     }
 
-    // Fetch known contacts and resolve sender numbers to names
     const { data: allContacts } = await supabase.from('contacts').select('phone_number, display_name, role');
     const contactMap = {};
     if (allContacts) {
@@ -601,7 +303,7 @@ const tools = {
       }
     }
 
-    const resolvedMessages = (messages || []).map(m => {
+    results.recent_group_messages = (messages || []).map(m => {
       const cleanSender = (m.sender_id || '').replace(/[^0-9]/g, '');
       const matchedContact = Object.keys(contactMap).find(p => cleanSender.includes(p) || p.includes(cleanSender));
       return {
@@ -612,32 +314,174 @@ const tools = {
       };
     });
 
-    results.recent_group_messages = resolvedMessages;
-
-    // 2. Fetch all current deadlines & assignments
-    const { data: assignments } = await supabase
-      .from('assignments')
+    const { data: allDeadlines } = await supabase
+      .from('deadlines')
       .select('*')
-      .order('created_at', { ascending: false });
-    results.assignments = assignments || [];
+      .order('due_at', { ascending: true, nullsFirst: false });
+    results.deadlines = allDeadlines || [];
 
-    // 3. Fetch active reminders
-    const { data: reminders } = await supabase
-      .from('reminders')
-      .select('*')
-      .eq('is_stopped', false);
-    results.active_reminders = reminders || [];
-
-    // 4. Fetch timetable
-    const { data: timetable } = await supabase
-      .from('timetable_entries')
-      .select('*');
+    const { data: timetable } = await supabase.from('timetable_entries').select('*');
     results.timetable = timetable || [];
 
     return results;
+  },
+
+  // ─── Backwards-Compatible Aliases Delegating to src/tools/* ────────────────
+  async configure_group({ chat_id, name, linked_to_group_name } = {}) {
+    let targetChatId = chat_id;
+    let targetName = (name || '').trim();
+    const liveGroups = await getWhatsAppGroups();
+
+    if (!targetChatId && targetName && liveGroups.length > 0) {
+      const cleanTarget = targetName.toLowerCase().replace(/[^a-z0-9]/g, '');
+      const matched = liveGroups.find(g => {
+        const cleanG = (g.name || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        return cleanG.includes(cleanTarget) || cleanTarget.includes(cleanG);
+      });
+      if (matched) {
+        targetChatId = matched.chat_id;
+        targetName = matched.name;
+      }
+    }
+
+    if (!targetChatId) {
+      return { error: `Could not find a group matching "${targetName || chat_id}".` };
+    }
+
+    let linked_chat_id = null;
+    if (linked_to_group_name) {
+      const { data: parent } = await supabase
+        .from('monitored_chats')
+        .select('chat_id')
+        .neq('chat_id', 'user_preferences')
+        .ilike('name', `%${linked_to_group_name}%`)
+        .maybeSingle();
+      if (parent) linked_chat_id = parent.chat_id;
+    }
+
+    return monitoredSources.add_source({ chat_id: targetChatId, name: targetName || 'Group Chat', linked_chat_id });
+  },
+
+  async configure_group_auto_track({ chat_id, group_name, auto_track = true } = {}) {
+    let targetChatId = chat_id;
+    if (!targetChatId && group_name) {
+      const { data: matched } = await supabase
+        .from('monitored_chats')
+        .select('chat_id')
+        .neq('chat_id', 'user_preferences')
+        .ilike('name', `%${group_name}%`)
+        .maybeSingle();
+      if (matched) targetChatId = matched.chat_id;
+    }
+    if (!targetChatId) return { error: 'Please specify which group to configure auto-tracking for.' };
+    return monitoredSources.update_source({ chat_id: targetChatId, auto_track: Boolean(auto_track) });
+  },
+
+  async save_deadline({
+    course_code,
+    title,
+    details,
+    deadline_text,
+    target_timestamp,
+    source_quote,
+    source_group,
+    sender_name,
+    interval_minutes,
+    original_message,
+    status = 'active'
+  } = {}) {
+    if (source_quote && original_message && !verifyQuoteInMessage(original_message, source_quote)) {
+      return { error: 'Quote verification failed. The claimed detail was not found verbatim in the message.' };
+    }
+
+    const dueAt = target_timestamp && !Number.isNaN(new Date(target_timestamp).getTime())
+      ? new Date(target_timestamp).toISOString()
+      : null;
+
+    const dlRes = await deadlinesTool.create_deadline({
+      title: title || `${course_code || 'Course'} Deadline`,
+      course_code,
+      details,
+      due_at: dueAt,
+      date_text: deadline_text,
+      status,
+      source_quote,
+      source_group,
+      sender_name
+    });
+
+    if (dlRes.error) return dlRes;
+
+    if (status === 'active') {
+      await remindersTool.create_reminder({
+        topic: dlRes.deadline.title,
+        course_code: dlRes.deadline.course_code,
+        deadline_id: dlRes.deadline.id,
+        schedule_type: 'interval',
+        interval_minutes: interval_minutes || 60
+      });
+    }
+
+    return { success: true, deadline: dlRes.deadline };
+  },
+
+  async mark_done({ id, course_code, title } = {}) {
+    if (id) return deadlinesTool.set_deadline_status(id, 'done');
+    const listRes = await deadlinesTool.list_deadlines({
+      status: ['active', 'pending'],
+      course_code
+    });
+    const matches = (listRes.deadlines || []).filter(
+      d => !title || (d.title || '').toLowerCase().includes(title.toLowerCase())
+    );
+    let completed = 0;
+    for (const d of matches) {
+      const r = await deadlinesTool.set_deadline_status(d.id, 'done');
+      if (r.success) completed += 1;
+    }
+    return { success: true, completed_count: completed };
+  },
+
+  async stop_deadline({ id, course_code } = {}) {
+    if (id) return deadlinesTool.set_deadline_status(id, 'stopped');
+    const listRes = await deadlinesTool.list_deadlines({ status: 'active', course_code });
+    let stopped = 0;
+    for (const d of listRes.deadlines || []) {
+      const r = await deadlinesTool.set_deadline_status(d.id, 'stopped');
+      if (r.success) stopped += 1;
+    }
+    return { success: true, stopped_count: stopped };
+  },
+
+  async dismiss_deadline({ id, course_code } = {}) {
+    if (id) return deadlinesTool.set_deadline_status(id, 'dismissed');
+    const listRes = await deadlinesTool.list_deadlines({ status: 'pending', course_code });
+    let dismissed = 0;
+    for (const d of listRes.deadlines || []) {
+      const r = await deadlinesTool.set_deadline_status(d.id, 'dismissed');
+      if (r.success) dismissed += 1;
+    }
+    return { success: true, dismissed_count: dismissed };
+  },
+
+  async remove_deadline({ id, course_code } = {}) {
+    if (id) return deadlinesTool.delete_deadline({ id });
+    const listRes = await deadlinesTool.list_deadlines({ course_code });
+    let removed = 0;
+    for (const d of listRes.deadlines || []) {
+      const r = await deadlinesTool.delete_deadline({ id: d.id });
+      if (r.success) removed += 1;
+    }
+    return { success: true, removed_count: removed };
   }
 };
 
 module.exports = {
-  tools
+  tools,
+  toolGroups: {
+    monitored_sources: monitoredSources,
+    admin_authorization: adminAuthorization,
+    deadlines: deadlinesTool,
+    reminders: remindersTool
+  }
 };

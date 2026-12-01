@@ -7,7 +7,7 @@ const axios = require('axios');
 
 async function runTestSuite() {
   console.log('====================================================');
-  console.log('   TWERSKY COMPREHENSIVE VERIFICATION TEST SUITE    ');
+  console.log('   TWERSKY UNIFIED DEADLINES VERIFICATION TEST SUITE');
   console.log('====================================================\n');
 
   let passed = 0;
@@ -24,19 +24,19 @@ async function runTestSuite() {
   }
 
   // ----------------------------------------------------
-  // TEST SUITE 1: Natural Language Date Parser
+  // TEST SUITE 1: Unified save_deadline Date Parsing
   // ----------------------------------------------------
-  console.log('--- SUITE 1: Natural Language Date Parsing ---');
+  console.log('--- SUITE 1: Unified save_deadline Date Parsing ---');
 
   const now = new Date();
 
   // Test 1.1: "tomorrow" / "tomorrow morning"
-  const tomorrowRes = await tools.set_reminder({
+  const tomorrowRes = await tools.save_deadline({
     course_code: 'TEST101',
-    topic: 'test tomorrow parsing',
-    target_date: 'tomorrow morning'
+    title: 'test tomorrow parsing',
+    deadline_text: 'tomorrow morning'
   });
-  const tDate = new Date(tomorrowRes.reminder.next_run_at);
+  const tDate = new Date(tomorrowRes.deadline.next_run_at);
   const expectedTomorrow = new Date(now);
   expectedTomorrow.setDate(expectedTomorrow.getDate() + 1);
   assert(
@@ -46,12 +46,12 @@ async function runTestSuite() {
   );
 
   // Test 1.2: "in the next two days"
-  const twoDaysRes = await tools.set_reminder({
+  const twoDaysRes = await tools.save_deadline({
     course_code: 'TEST102',
-    topic: 'test two days parsing',
-    target_date: 'in the next two days'
+    title: 'test two days parsing',
+    deadline_text: 'in the next two days'
   });
-  const twoDaysDate = new Date(twoDaysRes.reminder.next_run_at);
+  const twoDaysDate = new Date(twoDaysRes.deadline.next_run_at);
   const expectedTwoDays = new Date(now);
   expectedTwoDays.setDate(expectedTwoDays.getDate() + 2);
   assert(
@@ -61,12 +61,12 @@ async function runTestSuite() {
   );
 
   // Test 1.3: "in four months time"
-  const fourMonthsRes = await tools.set_reminder({
+  const fourMonthsRes = await tools.save_deadline({
     course_code: 'TEST103',
-    topic: 'test four months parsing',
-    target_date: 'in four months time'
+    title: 'test four months parsing',
+    deadline_text: 'in four months time'
   });
-  const fourMonthsDate = new Date(fourMonthsRes.reminder.next_run_at);
+  const fourMonthsDate = new Date(fourMonthsRes.deadline.next_run_at);
   const expectedMonth = (now.getMonth() + 4) % 12;
   assert(
     fourMonthsDate.getMonth() === expectedMonth && fourMonthsDate.getHours() === 9,
@@ -75,12 +75,12 @@ async function runTestSuite() {
   );
 
   // Test 1.4: "next two weeks"
-  const twoWeeksRes = await tools.set_reminder({
+  const twoWeeksRes = await tools.save_deadline({
     course_code: 'TEST104',
-    topic: 'test two weeks parsing',
-    target_date: 'next two weeks'
+    title: 'test two weeks parsing',
+    deadline_text: 'next two weeks'
   });
-  const twoWeeksDate = new Date(twoWeeksRes.reminder.next_run_at);
+  const twoWeeksDate = new Date(twoWeeksRes.deadline.next_run_at);
   const expectedTwoWeeks = new Date(now);
   expectedTwoWeeks.setDate(expectedTwoWeeks.getDate() + 14);
   assert(
@@ -89,14 +89,14 @@ async function runTestSuite() {
     `Got ${twoWeeksDate.toISOString()}`
   );
 
-  // Test 1.5: Direct ISO target_timestamp with adaptive escalating interval
+  // Test 1.5: Direct ISO target_timestamp anchoring
   const tomorrowIso = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
-  const isoRes = await tools.set_reminder({
+  const isoRes = await tools.save_deadline({
     course_code: 'TEST105',
-    topic: 'test iso timestamp anchoring',
+    title: 'test iso timestamp anchoring',
     target_timestamp: tomorrowIso
   });
-  const isoDate = new Date(isoRes.reminder.next_run_at);
+  const isoDate = new Date(isoRes.deadline.next_run_at);
   const expectedIsoDate = new Date(tomorrowIso);
   assert(
     isoRes.success === true && isoDate.getTime() === expectedIsoDate.getTime(),
@@ -105,80 +105,100 @@ async function runTestSuite() {
   );
 
   // ----------------------------------------------------
-  // TEST SUITE 2: Reminder Collision & Auto-Cancellation
+  // TEST SUITE 2: Unified Schema & Status Transitions
   // ----------------------------------------------------
-  console.log('\n--- SUITE 2: Reminder Collisions & Auto-Cancellation ---');
+  console.log('\n--- SUITE 2: Unified Schema & Status Transitions ---');
 
-  // Setting a new reminder for TEST101 should have deactivated the earlier one
-  const newReminderRes = await tools.set_reminder({
-    course_code: 'TEST101',
-    topic: 'updated reminder for test101',
-    interval_minutes: 30
+  // Test 2.1: save_deadline creates complete row in single deadlines table
+  const fullDeadlineRes = await tools.save_deadline({
+    course_code: 'TEST201',
+    title: 'Complete Lab Report',
+    details: 'Submit at Department Office',
+    deadline_text: 'Friday 2pm',
+    source_quote: 'Lab report submission is Friday 2pm',
+    source_group: 'OFFICIAL COMPUTER ENGINEERING 300LVL',
+    sender_name: 'Wisdom (Course Rep)'
   });
 
-  const { data: test101Reminders } = await supabase
-    .from('reminders')
-    .select('id, is_stopped, topic')
-    .ilike('course_code', '%TEST101%');
-
-  const activeCount = test101Reminders.filter(r => !r.is_stopped).length;
   assert(
-    activeCount === 1,
-    'Auto-Cancel: Previous active reminder for course auto-deactivated on new schedule',
-    `Expected 1 active, found ${activeCount}`
+    fullDeadlineRes.success === true &&
+    fullDeadlineRes.deadline.course_code === 'TEST201' &&
+    fullDeadlineRes.deadline.status === 'active' &&
+    Boolean(fullDeadlineRes.deadline.next_run_at),
+    'Unified Table: save_deadline stores course, title, details, and reminder schedule in 1 row',
+    JSON.stringify(fullDeadlineRes)
   );
 
-  // ----------------------------------------------------
-  // TEST SUITE 3: "done" and "stop" with Null / "General" Course Codes
-  // ----------------------------------------------------
-  console.log('\n--- SUITE 3: "Done" and "Stop" Robust Resolution ---');
-
-  // Create an untied general reminder (course_code: null)
-  const generalReminder = await tools.set_reminder({
-    topic: 'general task with no course code',
-    interval_minutes: 15
-  });
-
-  // Test 3.1: Calling mark_assignment_done with "General" placeholder string
-  const doneResult = await tools.mark_assignment_done({ course_code: 'General' });
-  const { data: checkedDone } = await supabase
-    .from('reminders')
-    .select('is_done')
-    .eq('id', generalReminder.reminder.id)
+  // Test 2.2: mark_done updates status to 'done'
+  const doneRes = await tools.mark_done({ course_code: 'TEST201' });
+  const { data: checkDone } = await supabase
+    .from('deadlines')
+    .select('status')
+    .eq('id', fullDeadlineRes.deadline.id)
     .single();
 
   assert(
-    checkedDone.is_done === true,
-    'Mark Done: Successfully marks reminder done even when course is "General" / null',
-    `is_done is ${checkedDone.is_done}`
+    doneRes.success === true && checkDone.status === 'done',
+    'Mark Done: Successfully transitions deadline status to "done"',
+    `Status is ${checkDone?.status}`
   );
 
-  // Create another general reminder to test stop_reminders
-  const generalReminder2 = await tools.set_reminder({
-    topic: 'second general task to test stop',
-    interval_minutes: 15
+  // Test 2.3: stop_deadline pauses active deadline reminders
+  const stopTest = await tools.save_deadline({
+    course_code: 'TEST202',
+    title: 'Assignment to Stop',
+    deadline_text: 'tomorrow'
   });
-
-  // Test 3.2: Calling stop_reminders without course_code
-  const stopResult = await tools.stop_reminders({});
-  const { data: checkedStop } = await supabase
-    .from('reminders')
-    .select('is_stopped')
-    .eq('id', generalReminder2.reminder.id)
+  const stopRes = await tools.stop_deadline({ course_code: 'TEST202' });
+  const { data: checkStopped } = await supabase
+    .from('deadlines')
+    .select('status')
+    .eq('id', stopTest.deadline.id)
     .single();
 
   assert(
-    checkedStop.is_stopped === true,
-    'Stop Reminders: Successfully stops reminder when no course code is specified',
-    `is_stopped is ${checkedStop.is_stopped}`
+    stopRes.success === true && checkStopped.status === 'stopped',
+    'Stop Deadline: Successfully transitions deadline status to "stopped"',
+    `Status is ${checkStopped?.status}`
+  );
+
+  // Test 2.4: dismiss_deadline marks pending deadline as dismissed
+  const pendingTest = await tools.save_deadline({
+    course_code: 'TEST203',
+    title: 'Pending Announcement',
+    status: 'pending'
+  });
+  const dismissRes = await tools.dismiss_deadline({ course_code: 'TEST203' });
+  const { data: checkDismissed } = await supabase
+    .from('deadlines')
+    .select('status')
+    .eq('id', pendingTest.deadline.id)
+    .single();
+
+  assert(
+    dismissRes.success === true && checkDismissed.status === 'dismissed',
+    'Dismiss Deadline: Successfully dismisses pending deadline to stop nudges',
+    `Status is ${checkDismissed?.status}`
+  );
+
+  // Test 2.5: remove_deadline removes row completely
+  const removeRes = await tools.remove_deadline({ course_code: 'TEST203' });
+  const { data: checkDeleted } = await supabase
+    .from('deadlines')
+    .select('id')
+    .eq('id', pendingTest.deadline.id);
+
+  assert(
+    removeRes.success === true && checkDeleted.length === 0,
+    'Remove Deadline: Successfully deletes row from deadlines table'
   );
 
   // ----------------------------------------------------
-  // TEST SUITE 4: Group Name Auto-Resolution
+  // TEST SUITE 3: Group Name Auto-Resolution
   // ----------------------------------------------------
-  console.log('\n--- SUITE 4: Group Name Auto-Resolution ---');
+  console.log('\n--- SUITE 3: Group Name Auto-Resolution ---');
 
-  // Test 4.1: Known group name matches real group ID
+  // Test 3.1: Known group name matches real group ID
   const knownGroupRes = await tools.configure_group({ name: 'Testing_meez' });
   assert(
     knownGroupRes.success === true && knownGroupRes.group.chat_id.endsWith('@g.us'),
@@ -186,7 +206,7 @@ async function runTestSuite() {
     JSON.stringify(knownGroupRes)
   );
 
-  // Test 4.2: Official class group matches
+  // Test 3.2: Official class group matches
   const officialGroupRes = await tools.configure_group({ name: 'OFFICIAL COMPUTER ENGINEERING 300LVL' });
   assert(
     officialGroupRes.success === true && officialGroupRes.group.chat_id === '120363427954073209@g.us',
@@ -194,7 +214,7 @@ async function runTestSuite() {
     JSON.stringify(officialGroupRes)
   );
 
-  // Test 4.3: Completely bogus group name returns honest error without hallucinating
+  // Test 3.3: Bogus group name returns honest error without hallucinating
   const bogusGroupRes = await tools.configure_group({ name: 'NonExistentGhostGroup999' });
   assert(
     Boolean(bogusGroupRes.error),
@@ -202,21 +222,21 @@ async function runTestSuite() {
     JSON.stringify(bogusGroupRes)
   );
 
-  // Test 4.4: Direct semantic chat_id selection from available groups
+  // Test 3.4: Direct semantic chat_id selection from available groups
   const directChatIdRes = await tools.configure_group({
     chat_id: '120363427491645104@g.us',
     name: 'Testing_meez'
   });
   assert(
     directChatIdRes.success === true && directChatIdRes.group.chat_id === '120363427491645104@g.us',
-    'Semantic Group: Direct chat_id selection resolves cleanly without regex hacks',
+    'Semantic Group: Direct chat_id selection resolves cleanly',
     JSON.stringify(directChatIdRes)
   );
 
   // ----------------------------------------------------
-  // TEST SUITE 5: Preferences (No Name-Calling)
+  // TEST SUITE 4: Preferences (No Name-Calling)
   // ----------------------------------------------------
-  console.log('\n--- SUITE 5: User Preferences (No Name-Calling) ---');
+  console.log('\n--- SUITE 4: User Preferences (No Name-Calling) ---');
 
   const { data: prefRow } = await supabase
     .from('monitored_chats')
@@ -234,9 +254,9 @@ async function runTestSuite() {
   );
 
   // ----------------------------------------------------
-  // TEST SUITE 6: Render Endpoints & Keep-Alive
+  // TEST SUITE 5: Render Endpoints & Keep-Alive
   // ----------------------------------------------------
-  console.log('\n--- SUITE 6: Render Health & Keep-Alive Endpoints ---');
+  console.log('\n--- SUITE 5: Render Health & Keep-Alive Endpoints ---');
 
   try {
     const backendHealth = await axios.get('https://twersky-backend.onrender.com/health', { timeout: 15000 });
@@ -261,11 +281,11 @@ async function runTestSuite() {
   }
 
   // ----------------------------------------------------
-  // TEST SUITE 7: Proactive Alert Pipeline Gate Checks
+  // TEST SUITE 6: Proactive Alert Pipeline Gate Checks
   // ----------------------------------------------------
-  console.log('\n--- SUITE 7: Proactive Alert Pipeline Gate Checks ---');
+  console.log('\n--- SUITE 6: Proactive Alert Pipeline Gate Checks ---');
 
-  // Test 7.1: Casual Chatter produces null (zero spam)
+  // Test 6.1: Casual Chatter produces null (zero spam)
   const casualResult = await extractAssignmentFromMessage('lol who is coming to the cafeteria right now?');
   assert(
     casualResult === null,
@@ -273,7 +293,7 @@ async function runTestSuite() {
     JSON.stringify(casualResult)
   );
 
-  // Test 7.2: Academic Announcement produces verified extraction
+  // Test 6.2: Academic Announcement produces verified extraction
   const academicResult = await extractAssignmentFromMessage(
     'GET 301 report submission has been fixed for Friday morning at 9:00 AM'
   );
@@ -283,7 +303,7 @@ async function runTestSuite() {
     JSON.stringify(academicResult)
   );
 
-  // Test 7.3: Verbatim quote verification prevents hallucinated quotes
+  // Test 6.3: Verbatim quote verification prevents hallucinated quotes
   const quoteCheckPass = verifyQuoteInMessage(
     'GET 301 report submission has been fixed for Friday morning at 9:00 AM',
     'report submission has been fixed'
@@ -298,11 +318,10 @@ async function runTestSuite() {
   );
 
   // ----------------------------------------------------
-  // TEST SUITE 8: Auto-Tracking, Linked Deadlines & Dismiss
+  // TEST SUITE 7: Auto-Tracking Configuration
   // ----------------------------------------------------
-  console.log('\n--- SUITE 8: Auto-Tracking, Linked Deadlines & Dismiss ---');
+  console.log('\n--- SUITE 7: Auto-Tracking Configuration ---');
 
-  // Test 8.1: configure_group_auto_track toggles auto-track
   const autoTrackRes = await tools.configure_group_auto_track({
     chat_id: '120363427954073209@g.us',
     auto_track: true
@@ -312,37 +331,11 @@ async function runTestSuite() {
     'Auto-Track Config: Successfully configures auto-tracking for group'
   );
 
-  // Test 8.2: Track assignment then set reminder links assignment_id automatically
-  await tools.track_assignment({
-    course_code: 'TEST801',
-    title: 'Lab Report',
-    deadline_text: 'Thursday 10:00 AM'
-  });
-  const rem8Res = await tools.set_reminder({
-    course_code: 'TEST801',
-    topic: 'Submit Lab Report',
-    target_date: 'tomorrow'
-  });
-  assert(
-    rem8Res.success === true && rem8Res.reminder.assignment_id !== null,
-    'Linked Deadlines: set_reminder automatically links assignment_id when assignment exists',
-    `assignment_id = ${rem8Res.reminder?.assignment_id}`
-  );
-
-  // Test 8.3: dismiss_deadline marks pending assignment dismissed
-  const dismissRes = await tools.dismiss_deadline({ course_code: 'TEST801' });
-  assert(
-    dismissRes.success === true && dismissRes.dismissed_count >= 1,
-    'Dismiss Deadline: Successfully dismisses unaddressed deadline to prevent further nudges'
-  );
-
   // ----------------------------------------------------
   // Cleanup Test Data
   // ----------------------------------------------------
   console.log('\n--- Cleaning up test artifacts from database ---');
-  await supabase.from('reminders').delete().ilike('course_code', 'TEST%');
-  await supabase.from('reminders').delete().ilike('topic', '%general task%');
-  await supabase.from('assignments').delete().ilike('course_code', 'TEST%');
+  await supabase.from('deadlines').delete().ilike('course_code', 'TEST%');
 
   console.log('\n====================================================');
   console.log(`TEST RESULTS: ${passed} PASSED, ${failed} FAILED`);
