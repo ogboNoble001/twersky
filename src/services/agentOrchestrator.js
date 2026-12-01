@@ -8,6 +8,30 @@ const { verifyQuoteInMessage } = require('../utils/helpers');
 const supabase = require('../db/client');
 
 /**
+ * Resolves a tool call, supporting both `{ name: "deadlines", args: { action: "create", ... } }`
+ * and dotted names like `{ name: "monitored_sources.list_monitored", args: { ... } }`.
+ */
+function resolveToolCall(call = {}) {
+  const rawName = String(call.name || '').trim();
+  const rawArgs = call.args && typeof call.args === 'object' ? { ...call.args } : {};
+
+  if (rawName.includes('.')) {
+    const dotIdx = rawName.indexOf('.');
+    const toolName = rawName.slice(0, dotIdx);
+    const dottedAction = rawName.slice(dotIdx + 1);
+    return {
+      toolName,
+      args: {
+        ...(dottedAction && !rawArgs.action ? { action: dottedAction } : {}),
+        ...rawArgs
+      }
+    };
+  }
+
+  return { toolName: rawName, args: rawArgs };
+}
+
+/**
  * Builds the dynamic system prompt customized to the owner's preferred name, style,
  * and dynamically loaded tool SKILL.md contracts.
  */
@@ -198,13 +222,14 @@ Output strictly JSON:
     const executionResults = [];
     if (Array.isArray(step1Decision?.tool_calls)) {
       for (const call of step1Decision.tool_calls) {
-        const toolFn = tools[call.name];
+        const { toolName, args } = resolveToolCall(call);
+        const toolFn = tools[toolName];
         if (toolFn) {
           try {
-            const result = await toolFn(call.args);
-            executionResults.push({ tool: call.name, args: call.args, result });
+            const result = await toolFn(args);
+            executionResults.push({ tool: toolName, args, result });
           } catch (e) {
-            executionResults.push({ tool: call.name, error: e.message });
+            executionResults.push({ tool: toolName, error: e.message });
           }
         }
       }
@@ -355,13 +380,13 @@ Output strictly JSON:
 
   if (Array.isArray(decision?.tool_calls)) {
     for (const call of decision.tool_calls) {
-      const toolFn = tools[call.name];
+      const { toolName, args } = resolveToolCall(call);
+      const toolFn = tools[toolName];
       if (!toolFn) continue;
 
-      const args = { ...(call.args || {}) };
-      if (call.name === 'deadlines' && (args.action === 'create' || args.action === 'create_deadline')) {
+      if (toolName === 'deadlines' && (args.action === 'create' || args.action === 'create_deadline')) {
         if (args.source_quote && !verifyQuoteInMessage(msg.body, args.source_quote)) {
-          executionResults.push({ tool: call.name, error: 'Quote verification failed against message body.' });
+          executionResults.push({ tool: toolName, error: 'Quote verification failed against message body.' });
           continue;
         }
         args.source_chat_id = args.source_chat_id || msg.chatId;
@@ -373,9 +398,9 @@ Output strictly JSON:
 
       try {
         const result = await toolFn(args);
-        executionResults.push({ tool: call.name, args, result });
+        executionResults.push({ tool: toolName, args, result });
       } catch (e) {
-        executionResults.push({ tool: call.name, error: e.message });
+        executionResults.push({ tool: toolName, error: e.message });
       }
     }
   }
@@ -465,5 +490,6 @@ Output strictly JSON:
 module.exports = {
   orchestrateUserCommand,
   orchestrateGroupEvent,
-  buildSystemPrompt
+  buildSystemPrompt,
+  resolveToolCall
 };
