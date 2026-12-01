@@ -203,7 +203,13 @@ Available Functional Tools (see Tool Skill Contracts in system prompt):
 - admin_authorization({ action, ... })
 - deadlines({ action, ... })
 - reminders({ action, ... }) — use action "update_reminder" or "reschedule_reminder" for any natural-language frequency/schedule adjustment (interval_minutes, fixed_times, relative_offset_minutes, max_runs, next_run_at)
-- Owner helpers: save_contact, delete_contact, update_user_preference, update_class_status, query_context
+
+Owner Helper Tools:
+- query_context({ group_name, course_code, person_name }): Retrieve recent messages/chat history from a monitored or live WhatsApp group, plus deadlines and timetable. MUST call when the user asks to check, read, or summarize recent/last N messages in a group.
+- save_contact({ phone_number, display_name, role, trusted_for_class_changes }): Save or label a contact with a display name, academic role, and optional class-change trust flag (omit phone_number to resolve from the latest raw message).
+- delete_contact({ display_name, phone_number }): Delete a stored contact by display_name or phone_number.
+- update_user_preference({ user_name, formatting_style, use_name }): Update owner preferences (e.g., use_name: false to stop using their name, or user_name + use_name: true to set it, or formatting_style).
+- update_class_status({ course_code, is_cancelled }): Mark a course's class as cancelled or restored in timetable_entries and pause/resume active deadlines for that course_code.
 
 Output strictly JSON:
 {
