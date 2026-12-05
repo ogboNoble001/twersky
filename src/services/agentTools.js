@@ -76,7 +76,9 @@ const tools = {
         set_status: deadlinesTool.set_deadline_status,
         set_deadline_status: deadlinesTool.set_deadline_status,
         delete: deadlinesTool.delete_deadline,
-        delete_deadline: deadlinesTool.delete_deadline
+        delete_deadline: deadlinesTool.delete_deadline,
+        delete_many: deadlinesTool.delete_deadlines,
+        delete_deadlines: deadlinesTool.delete_deadlines
       },
       args
     );
@@ -160,16 +162,34 @@ const tools = {
     return { success: true, deleted: data };
   },
 
-  async update_user_preference({ user_name, formatting_style, use_name }) {
+  async update_user_preference({ user_name, formatting_style, use_name, filtering_rules, ignore_routine_class_schedules, add_custom_rule, remove_custom_rule }) {
     const { data: prefRow } = await supabase
       .from('monitored_chats')
       .select('name')
       .eq('chat_id', 'user_preferences')
       .maybeSingle();
 
-    let current = { user_name: 'Noble', formatting_style: 'double_newline', use_name: true };
+    let current = {
+      user_name: 'Noble',
+      formatting_style: 'double_newline',
+      use_name: true,
+      filtering_rules: {
+        ignore_routine_class_schedules: true,
+        custom_rules: []
+      }
+    };
     if (prefRow && prefRow.name) {
-      try { current = { ...current, ...JSON.parse(prefRow.name) }; } catch (e) {}
+      try {
+        const parsed = JSON.parse(prefRow.name);
+        current = {
+          ...current,
+          ...parsed,
+          filtering_rules: {
+            ...current.filtering_rules,
+            ...(parsed.filtering_rules || {})
+          }
+        };
+      } catch (e) {}
     }
 
     if (typeof use_name === 'boolean') current.use_name = use_name;
@@ -182,6 +202,24 @@ const tools = {
       }
     }
     if (formatting_style) current.formatting_style = formatting_style.trim();
+    if (typeof ignore_routine_class_schedules === 'boolean') {
+      current.filtering_rules.ignore_routine_class_schedules = ignore_routine_class_schedules;
+    }
+    if (filtering_rules && typeof filtering_rules === 'object') {
+      current.filtering_rules = { ...current.filtering_rules, ...filtering_rules };
+    }
+    if (add_custom_rule && String(add_custom_rule).trim()) {
+      const ruleText = String(add_custom_rule).trim();
+      const existing = Array.isArray(current.filtering_rules.custom_rules) ? current.filtering_rules.custom_rules : [];
+      if (!existing.includes(ruleText)) {
+        current.filtering_rules.custom_rules = [...existing, ruleText];
+      }
+    }
+    if (remove_custom_rule && String(remove_custom_rule).trim()) {
+      const target = String(remove_custom_rule).trim().toLowerCase();
+      const existing = Array.isArray(current.filtering_rules.custom_rules) ? current.filtering_rules.custom_rules : [];
+      current.filtering_rules.custom_rules = existing.filter(r => !r.toLowerCase().includes(target));
+    }
 
     let data, error;
     if (prefRow) {

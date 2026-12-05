@@ -290,6 +290,41 @@ async function delete_deadline({ id } = {}) {
   return { success: true, deleted: data };
 }
 
+/**
+ * Deletes multiple deadlines at once (e.g., delete all except specific IDs, or by status/course_code).
+ * At least one of `ids`, `exclude_ids`, `course_code`, `status`, or `delete_all: true` is required.
+ */
+async function delete_deadlines({ ids, exclude_ids, course_code, status, delete_all = false } = {}) {
+  const hasIds = Array.isArray(ids) && ids.length > 0;
+  const hasExclude = Array.isArray(exclude_ids) && exclude_ids.length > 0;
+  if (!hasIds && !hasExclude && !course_code && !status && !delete_all) {
+    return { error: 'Specify ids, exclude_ids, course_code, status, or delete_all: true.' };
+  }
+
+  let query = supabase.from('deadlines').delete().select('id, title, course_code, status');
+  if (hasIds) {
+    query = query.in('id', ids);
+  }
+  if (hasExclude) {
+    const quoted = exclude_ids.map(v => `"${String(v).replace(/"/g, '')}"`).join(',');
+    query = query.not('id', 'in', `(${quoted})`);
+  }
+  if (course_code) {
+    query = query.ilike('course_code', `%${String(course_code).trim()}%`);
+  }
+  if (status) {
+    if (Array.isArray(status)) {
+      query = query.in('status', status);
+    } else {
+      query = query.eq('status', status);
+    }
+  }
+
+  const { data, error } = await query;
+  if (error) return { error: error.message };
+  return { success: true, deleted_count: (data || []).length, deleted: data || [] };
+}
+
 async function list_deadlines({
   status,
   course_code,
@@ -355,6 +390,7 @@ module.exports = {
   update_deadline,
   set_deadline_status,
   delete_deadline,
+  delete_deadlines,
   list_deadlines,
   search_deadlines
 };

@@ -46,11 +46,37 @@ async function buildContextWindow(chatId, { limit = 10 } = {}) {
 }
 
 /**
+ * Fetches global filtering_rules from user_preferences (with safe defaults).
+ */
+async function fetchFilteringRules() {
+  const defaults = { ignore_routine_class_schedules: true, custom_rules: [] };
+  try {
+    const { data: prefRow } = await supabase
+      .from('monitored_chats')
+      .select('name')
+      .eq('chat_id', 'user_preferences')
+      .maybeSingle();
+    if (prefRow && prefRow.name) {
+      const parsed = JSON.parse(prefRow.name);
+      return {
+        ...defaults,
+        ...(parsed.filtering_rules || {})
+      };
+    }
+  } catch (e) {}
+  return defaults;
+}
+
+/**
  * Determines whether a message is academically relevant (deadline, assignment, exam,
  * report, manual, class change, or clarification/correction of a recent/unresolved item)
- * versus casual chatter.
+ * versus casual chatter / routine schedule noise.
  */
-async function checkRelevance(messageText, contextWindow = {}, { callLLMFn = callLLM } = {}) {
+async function checkRelevance(
+  messageText,
+  contextWindow = {},
+  { callLLMFn = callLLM, filteringRules = null } = {}
+) {
   const text = (messageText || '').trim();
   if (!text) {
     return {
@@ -61,13 +87,22 @@ async function checkRelevance(messageText, contextWindow = {}, { callLLMFn = cal
     };
   }
 
+  const rules = filteringRules || (await fetchFilteringRules());
+  const routineClassRule = rules.ignore_routine_class_schedules
+    ? `\n- ROUTINE CLASS SCHEDULE FILTER (ACTIVE): Routine class/lecture schedules, tomorrow's timetable confirmations, or "lecturer is on his way / class holds at X" announcements MUST be classified as "chatter" (is_relevant: false) UNLESS the message explicitly signals high importance (e.g., "very important", "compulsory", "mandatory", "last class for the session", "test/exam/quiz", or "cancelled").`
+    : '';
+  const customRuleBlock =
+    Array.isArray(rules.custom_rules) && rules.custom_rules.length > 0
+      ? `\n- OWNER CUSTOM FILTERING RULES:\n${rules.custom_rules.map(r => `  * ${r}`).join('\n')}`
+      : '';
+
   const systemPrompt = `You are a strict relevance classifier for an academic WhatsApp assistant.
 Determine if the incoming message is:
 1. "deadline": Announces or updates an assignment, exam, test, report, project, lab, manual, or submission.
 2. "clarification": Clarifies, confirms, or answers an unresolved academic item or recent group question.
 3. "correction": Corrects or reschedules a previously mentioned date, course, or requirement.
-4. "class_change": Announces a cancelled, rescheduled, or moved lecture/class.
-5. "chatter": Casual conversation, greetings, jokes, unrelated spam.
+4. "class_change": Announces a cancelled, rescheduled, or moved lecture/class, OR a class explicitly marked very important / compulsory / last class for the session.
+5. "chatter": Casual conversation, greetings, jokes, unrelated spam, or routine class schedules filtered out by owner rules.${routineClassRule}${customRuleBlock}
 
 Output strictly JSON:
 {
@@ -119,5 +154,6 @@ Output strictly JSON:
 module.exports = {
   fetchRecentGroupMessages,
   buildContextWindow,
+  fetchFilteringRules,
   checkRelevance
 };

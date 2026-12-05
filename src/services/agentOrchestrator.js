@@ -82,6 +82,22 @@ ${addressingRule}
 ${skillPromptBlock}`;
 }
 
+function formatLagosTime(isoString) {
+  if (!isoString) return null;
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return null;
+  return d.toLocaleString('en-US', {
+    timeZone: 'Africa/Lagos',
+    weekday: 'short',
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true
+  });
+}
+
 async function fetchUserPreferences(fallbackTargetChat = null) {
   const { data: prefRow } = await supabase
     .from('monitored_chats')
@@ -93,11 +109,23 @@ async function fetchUserPreferences(fallbackTargetChat = null) {
     user_name: 'Noble',
     formatting_style: 'double_newline',
     use_name: true,
-    target_chat: fallbackTargetChat
+    target_chat: fallbackTargetChat,
+    filtering_rules: {
+      ignore_routine_class_schedules: true,
+      custom_rules: []
+    }
   };
   if (prefRow && prefRow.name) {
     try {
-      userPreferences = { ...userPreferences, ...JSON.parse(prefRow.name) };
+      const parsed = JSON.parse(prefRow.name);
+      userPreferences = {
+        ...userPreferences,
+        ...parsed,
+        filtering_rules: {
+          ...userPreferences.filtering_rules,
+          ...(parsed.filtering_rules || {})
+        }
+      };
     } catch (e) {}
   }
   return userPreferences;
@@ -169,6 +197,15 @@ async function orchestrateUserCommand(payload, options = {}) {
         getWhatsAppGroupsFn()
       ]);
 
+    const mapDeadlineForContext = d => ({
+      ...d,
+      due_at_lagos: formatLagosTime(d.due_at)
+    });
+    const mapReminderForContext = r => ({
+      ...r,
+      next_run_at_lagos: formatLagosTime(r.next_run_at)
+    });
+
     const now = new Date();
     const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     const baselineContext = {
@@ -182,9 +219,11 @@ async function orchestrateUserCommand(payload, options = {}) {
       recent_conversation_history: recentHistory,
       quoted_message: quotedText ? { sender: quotedSender, text: quotedText } : null,
       live_system_state: {
+        open_deadlines_count: (activeDeadlines || []).length,
         active_deadlines_count: (activeDeadlines || []).filter(d => d.status === 'active').length,
-        active_deadlines: activeDeadlines || [],
-        active_reminders: activeReminders || [],
+        pending_deadlines_count: (activeDeadlines || []).filter(d => d.status === 'pending').length,
+        active_deadlines: (activeDeadlines || []).map(mapDeadlineForContext),
+        active_reminders: (activeReminders || []).map(mapReminderForContext),
         monitored_groups: (monitoredGroups || []).map(g => ({ chat_id: g.chat_id, name: g.name, auto_track: g.auto_track })),
         timetable: timetable || []
       },
@@ -208,7 +247,7 @@ Owner Helper Tools:
 - query_context({ group_name, course_code, person_name }): Retrieve recent messages/chat history from a monitored or live WhatsApp group, plus deadlines and timetable. MUST call when the user asks to check, read, or summarize recent/last N messages in a group.
 - save_contact({ phone_number, display_name, role, trusted_for_class_changes }): Save or label a contact with a display name, academic role, and optional class-change trust flag (omit phone_number to resolve from the latest raw message).
 - delete_contact({ display_name, phone_number }): Delete a stored contact by display_name or phone_number.
-- update_user_preference({ user_name, formatting_style, use_name }): Update owner preferences (e.g., use_name: false to stop using their name, or user_name + use_name: true to set it, or formatting_style).
+- update_user_preference({ user_name, formatting_style, use_name, ignore_routine_class_schedules, add_custom_rule, remove_custom_rule }): Update owner preferences or general filtering rules (e.g., use_name, formatting_style, ignore_routine_class_schedules: true/false, or adding/removing custom filtering rules).
 - update_class_status({ course_code, is_cancelled }): Mark a course's class as cancelled or restored in timetable_entries and pause/resume active deadlines for that course_code.
 
 Output strictly JSON:
@@ -230,31 +269,69 @@ Output strictly JSON:
       for (const call of step1Decision.tool_calls) {
         const { toolName, args } = resolveToolCall(call);
         const toolFn = tools[toolName];
-        if (toolFn) {
-          try {
-            const result = await toolFn(args);
-            executionResults.push({ tool: toolName, args, result });
-          } catch (e) {
-            executionResults.push({ tool: toolName, error: e.message });
-          }
+        if (!toolFn) {
+          executionResults.push({ tool: toolName, args, error: `Unknown tool: ${toolName}` });
+          continue;
+        }
+        try {
+          const result = await toolFn(args);
+          executionResults.push({ tool: toolName, args, result });
+        } catch (e) {
+          executionResults.push({ tool: toolName, args, error: e.message });
         }
       }
     }
+
+    // Refresh live_system_state after Step 1 mutations so Step 2 never reads stale pre-tool snapshots
+    if (executionResults.length > 0) {
+      const [{ data: refreshedDeadlines }, { data: refreshedReminders }] = await Promise.all([
+        supabase
+          .from('deadlines')
+          .select('id, course_code, title, type, details, due_at, date_text, status, created_at')
+          .in('status', ['active', 'pending', 'stopped'])
+          .order('due_at', { ascending: true, nullsFirst: false }),
+        supabase
+          .from('reminders')
+          .select('id, topic, course_code, deadline_id, schedule_type, next_run_at, status')
+          .eq('status', 'active')
+          .order('next_run_at', { ascending: true, nullsFirst: false })
+      ]);
+      if (refreshedDeadlines) {
+        baselineContext.live_system_state.open_deadlines_count = refreshedDeadlines.length;
+        baselineContext.live_system_state.active_deadlines_count = refreshedDeadlines.filter(d => d.status === 'active').length;
+        baselineContext.live_system_state.pending_deadlines_count = refreshedDeadlines.filter(d => d.status === 'pending').length;
+        baselineContext.live_system_state.active_deadlines = refreshedDeadlines.map(mapDeadlineForContext);
+      }
+      if (refreshedReminders) {
+        baselineContext.live_system_state.active_reminders = refreshedReminders.map(mapReminderForContext);
+      }
+    }
+
+    const failedExecutions = executionResults.filter(r => r.error || r.result?.error);
+    const executionGuardNote =
+      failedExecutions.length > 0
+        ? `\nALERT: ${failedExecutions.length} tool call(s) FAILED. You MUST report the exact failure honestly and MUST NOT claim the failed action succeeded.`
+        : executionResults.length === 0
+          ? `\nNOTE: NO tools were executed in Step 1. Do NOT claim you created, updated, or deleted anything.`
+          : '';
 
     const step2Prompt = `System Context:
 ${JSON.stringify(baselineContext, null, 2)}
 
 Tool Execution Results:
 ${JSON.stringify(executionResults, null, 2)}
+${executionGuardNote}
 
 User's Original Message:
 "${userText}"
 
 CRITICAL RULES:
-1. Report only real data from live_system_state and Tool Execution Results. Never fabricate actions or dates.
-2. ${useName ? 'Address the user naturally without overusing their name.' : 'Do NOT use any name.'}
-3. Formatting: ${formattingStyle === 'double_newline' ? 'Insert \\n\\n between every sentence.' : 'Natural paragraphs.'}
-4. No emojis, no markdown bullets, no asterisks.
+1. Report only real data from live_system_state and Tool Execution Results. Never fabricate actions, counts, or dates.
+2. ALWAYS report deadline and reminder times in Africa/Lagos (+01:00) using "due_at_lagos" and "next_run_at_lagos" (NEVER read raw +00:00 UTC hours as local time).
+3. When stating counts, distinguish open_deadlines_count vs active_deadlines_count vs pending_deadlines_count accurately so the number matches the items listed.
+4. ${useName ? 'Address the user naturally without overusing their name.' : 'Do NOT use any name.'}
+5. Formatting: ${formattingStyle === 'double_newline' ? 'Insert \\n\\n between every sentence.' : 'Natural paragraphs.'}
+6. No emojis, no markdown bullets, no asterisks.
 
 Output strictly JSON:
 {
@@ -296,9 +373,18 @@ async function orchestrateGroupEvent(
   const sendTextFn = options.sendTextMessageFn || sendTextMessage;
 
   const toolSkills = loadToolSkills();
+  const userPreferences = await fetchUserPreferences(null);
+  const filteringRules = userPreferences.filtering_rules || {
+    ignore_routine_class_schedules: true,
+    custom_rules: []
+  };
   const effectiveWindow = contextWindow || (await contextRelevance.buildContextWindow(msg.chatId));
   const effectiveRelevance =
-    relevance || (await contextRelevance.checkRelevance(msg.body, effectiveWindow, { callLLMFn }));
+    relevance ||
+    (await contextRelevance.checkRelevance(msg.body, effectiveWindow, {
+      callLLMFn,
+      filteringRules
+    }));
 
   if (!effectiveRelevance.is_relevant) {
     await conversationState.recordProcessing(msg.chatId, {
@@ -314,7 +400,6 @@ async function orchestrateGroupEvent(
     return { outcome: 'ignored', executionResults: [] };
   }
 
-  const userPreferences = await fetchUserPreferences(null);
   const systemPrompt = buildSystemPrompt(
     userPreferences.user_name || 'Noble',
     userPreferences.formatting_style || 'double_newline',
@@ -497,5 +582,6 @@ module.exports = {
   orchestrateUserCommand,
   orchestrateGroupEvent,
   buildSystemPrompt,
-  resolveToolCall
+  resolveToolCall,
+  formatLagosTime
 };
