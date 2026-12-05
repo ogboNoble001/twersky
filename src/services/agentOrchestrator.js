@@ -254,9 +254,10 @@ Output strictly JSON:
 {
   "thought": "resolve entities and decide tool calls",
   "tool_calls": [
-    { "name": "tool_name", "args": { ... } }
+    { "name": "deadlines", "args": { "action": "exact_action_name", "...": "..." } }
   ]
-}`;
+}
+RULE: For monitored_sources, admin_authorization, deadlines, and reminders, you MUST ALWAYS include "action": "<action_name>" inside "args" (or use dotted name "tool.action" like "deadlines.delete_deadline"). Never omit "action".`;
 
     const step1Decision = await callLLMFn(systemPrompt, step1Prompt);
     console.log(

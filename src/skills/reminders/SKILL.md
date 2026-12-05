@@ -64,8 +64,8 @@ Lists reminders ordered by `next_run_at ASC NULLS LAST`.
 
 ## Examples
 - Linked relative reminder (2 hours before deadline):
-  - `create_reminder({ topic: "Submit GET 201 Report", deadline_id: "<uuid>", schedule_type: "relative_offset", relative_offset_minutes: 120 })`
+  - `reminders({ action: "create_reminder", topic: "Submit GET 201 Report", deadline_id: "<uuid>", schedule_type: "relative_offset", relative_offset_minutes: 120 })`
 - Standalone daily fixed-time reminder:
-  - `create_reminder({ topic: "Review CSC 301 notes", course_code: "CSC 301", schedule_type: "fixed_times", fixed_times: ["08:00", "20:00"], timezone: "Africa/Lagos" })`
+  - `reminders({ action: "create_reminder", topic: "Review CSC 301 notes", course_code: "CSC 301", schedule_type: "fixed_times", fixed_times: ["08:00", "20:00"], timezone: "Africa/Lagos" })`
 - One-shot reminder:
-  - `create_reminder({ topic: "Bring lab coat", schedule_type: "one_shot", next_run_at: "2026-12-04T07:30:00+01:00" })`
+  - `reminders({ action: "create_reminder", topic: "Bring lab coat", schedule_type: "one_shot", next_run_at: "2026-12-04T07:30:00+01:00" })`

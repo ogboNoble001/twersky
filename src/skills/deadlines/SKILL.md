@@ -64,9 +64,12 @@ Searches `title`, `course_code`, `details`, and `date_text` case-insensitively. 
 
 ## Examples
 - Create two independent flat deadlines for the same course:
-  - `create_deadline({ title: "GET 201 Report", course_code: "GET 201", type: "report", due_at: "2026-12-04T17:00:00+01:00", date_text: "Friday 5pm" })`
-  - `create_deadline({ title: "GET 201 Assignment", course_code: "GET 201", type: "assignment", due_at: "2026-12-07T09:00:00+01:00", date_text: "Monday 9am" })`
+  - `deadlines({ action: "create_deadline", title: "GET 201 Report", course_code: "GET 201", type: "report", due_at: "2026-12-04T17:00:00+01:00", date_text: "Friday 5pm" })`
+  - `deadlines({ action: "create_deadline", title: "GET 201 Assignment", course_code: "GET 201", type: "assignment", due_at: "2026-12-07T09:00:00+01:00", date_text: "Monday 9am" })`
 - Postpone a deadline (auto-reschedules linked `relative_offset` reminders):
-  - `update_deadline({ id: "<uuid>", due_at: "2026-12-08T12:00:00+01:00", date_text: "Tuesday 12pm" })`
+  - `deadlines({ action: "update_deadline", id: "<uuid>", due_at: "2026-12-08T12:00:00+01:00", date_text: "Tuesday 12pm" })`
 - Mark done (auto-completes linked reminders with `stop_when_done`):
-  - `set_deadline_status({ id: "<uuid>", status: "done" })`
+  - `deadlines({ action: "set_deadline_status", id: "<uuid>", status: "done" })`
+- Delete one or multiple deadlines:
+  - `deadlines({ action: "delete_deadline", id: "<uuid>" })`
+  - `deadlines({ action: "delete_deadlines", exclude_ids: ["<uuid-to-keep>"] })`
