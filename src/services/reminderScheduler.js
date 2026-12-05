@@ -258,14 +258,56 @@ async function processUntrackedDeadlineNudges() {
 }
 
 /**
+ * Deletes deadlines whose `due_at` has passed (and cascades to linked reminders via ON DELETE CASCADE).
+ * Leaves no-date deadlines (`due_at IS NULL`) and standalone reminders (`deadline_id IS NULL`) untouched.
+ */
+async function cleanupExpiredDeadlines(options = {}) {
+  const nowDate = options.now ? new Date(options.now) : new Date();
+  const graceMinutes = Number.isFinite(Number(options.graceMinutes)) ? Number(options.graceMinutes) : 0;
+  const cutoffIso = new Date(nowDate.getTime() - graceMinutes * 60 * 1000).toISOString();
+
+  try {
+    let query = supabase
+      .from('deadlines')
+      .delete()
+      .not('due_at', 'is', null)
+      .lt('due_at', cutoffIso)
+      .in('status', ['active', 'pending'])
+      .select('id, title, due_at');
+
+    if (Array.isArray(options.deadlineIds) && options.deadlineIds.length > 0) {
+      query = query.in('id', options.deadlineIds);
+    }
+
+    const { data, error } = await query;
+    if (error) {
+      console.error('[CleanupDaemon] Error deleting expired deadlines:', error.message);
+      return { deleted_count: 0, error: error.message };
+    }
+
+    const deleted = data || [];
+    if (deleted.length > 0) {
+      console.log(
+        `[CleanupDaemon] Auto-deleted ${deleted.length} expired deadline(s) (and cascaded linked reminders): ${deleted.map(d => d.title).join(', ')}`
+      );
+    }
+    return { deleted_count: deleted.length, deleted };
+  } catch (err) {
+    console.error('[CleanupDaemon] Unexpected error:', err.message);
+    return { deleted_count: 0, error: err.message };
+  }
+}
+
+/**
  * Initializes and starts the background reminder cron daemon
  */
 function initReminderScheduler() {
   console.log('[Scheduler] Initializing background deadline reminder daemon...');
 
-  // Every minute: fire due reminders
+  // Every minute: fire due reminders, then clean up expired deadlines (+ cascaded reminders)
   cron.schedule('* * * * *', async () => {
     await processDueReminders();
+    await cleanupExpiredDeadlines();
   });
 
   // Every 15 minutes: nudge user about pending (unconfirmed) deadlines
@@ -288,6 +330,7 @@ function initReminderScheduler() {
 module.exports = {
   initReminderScheduler,
   processDueReminders,
+  cleanupExpiredDeadlines,
   processUntrackedDeadlineNudges,
   calculateEscalatingInterval
 };
