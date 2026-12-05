@@ -486,6 +486,9 @@ Output strictly JSON:
         args.source_sender_id = args.source_sender_id || msg.senderId;
         args.sender_name = args.sender_name || msg.senderName;
         args.source_group = args.source_group || monitoredSource?.name;
+        if (monitoredSource?.auto_track && args.due_at) {
+          args.status = 'active';
+        }
       }
 
       try {
@@ -523,7 +526,7 @@ Output strictly JSON:
           r.result?.success &&
           r.result?.deadline?.id &&
           r.result?.deadline?.due_at &&
-          r.result?.deadline?.status === 'active'
+          ['active', 'pending'].includes(r.result?.deadline?.status)
         ) {
           try {
             const remRes = await tools.reminders({
