@@ -14,10 +14,11 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import com.twersky.alarm.ui.theme.TwerskyTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -73,11 +74,12 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         settingsRepository = SettingsRepository(applicationContext)
 
         setContent {
-            MaterialTheme {
+            TwerskyTheme {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     val ringtoneUriStr by settingsRepository.ringtoneUri.collectAsState(initial = "")
                     val isBridgeEnabled by settingsRepository.isBridgeModeEnabled.collectAsState(initial = false)

@@ -64,6 +64,15 @@ class AlarmForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP_ALARM) {
+            currentSessionId = null
+            stopAlarmAudio()
+            stopVibration()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         val sessionId = intent?.getStringExtra(AlarmScheduler.EXTRA_SESSION_ID)
         if (sessionId.isNullOrBlank()) {
             stopSelf()
@@ -75,19 +84,27 @@ class AlarmForegroundService : Service() {
         startForeground(NOTIFICATION_ID, notification)
 
         serviceScope.launch {
+            val dao = AppDatabase.getInstance(applicationContext).impromptuDao()
+            val session = dao.getById(sessionId)
+            if (session == null || !AlarmScheduler.isUnresolvedStatus(session.status)) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return@launch
+            }
+
             val settings = SettingsRepository(applicationContext)
             val savedUri = settings.ringtoneUri.first()
             startAlarmAudio(savedUri)
             startVibration()
+
+            val activityIntent = Intent(this@AlarmForegroundService, AlarmActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(AlarmScheduler.EXTRA_SESSION_ID, sessionId)
+            }
+            startActivity(activityIntent)
         }
 
-        val activityIntent = Intent(this, AlarmActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            putExtra(AlarmScheduler.EXTRA_SESSION_ID, sessionId)
-        }
-        startActivity(activityIntent)
-
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -227,6 +244,7 @@ class AlarmForegroundService : Service() {
     }
 
     companion object {
+        const val ACTION_STOP_ALARM = "com.twersky.alarm.ACTION_STOP_ALARM"
         private const val CHANNEL_ID = "twersky_impromptu_alarm_channel"
         private const val NOTIFICATION_ID = 4102
     }
