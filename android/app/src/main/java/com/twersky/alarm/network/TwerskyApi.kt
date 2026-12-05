@@ -39,30 +39,30 @@ data class PendingBridgeSmsResponse(
 interface TwerskyApi {
     @POST("api/impromptu/devices/register")
     suspend fun registerDevice(
-        @Header("X-API-Key") apiKey: String,
+        @Header("X-Impromptu-Key") apiKey: String,
         @Body body: RegisterDeviceRequest
     ): Response<Unit>
 
     @POST("api/impromptu/ack")
     suspend fun ackDelivery(
-        @Header("X-API-Key") apiKey: String,
+        @Header("X-Impromptu-Key") apiKey: String,
         @Body body: AckDeliveryRequest
     ): Response<Unit>
 
     @POST("api/impromptu/action")
     suspend fun sendAction(
-        @Header("X-API-Key") apiKey: String,
+        @Header("X-Impromptu-Key") apiKey: String,
         @Body body: SessionActionRequest
     ): Response<Unit>
 
     @GET("api/impromptu/bridge/pending")
     suspend fun getPendingBridgeSms(
-        @Header("X-API-Key") apiKey: String
+        @Header("X-Impromptu-Key") apiKey: String
     ): Response<PendingBridgeSmsResponse>
 
     @POST("api/impromptu/bridge/{id}/sent")
     suspend fun markBridgeSmsSent(
-        @Header("X-API-Key") apiKey: String,
+        @Header("X-Impromptu-Key") apiKey: String,
         @Path("id") id: String
     ): Response<Unit>
 
