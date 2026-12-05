@@ -2,6 +2,7 @@ const cron = require('node-cron');
 const axios = require('axios');
 const supabase = require('../db/client');
 const { sendTextMessage } = require('./waha');
+const impromptuService = require('../services/impromptuService');
 const { computeNextRunAt, syncLegacyFlags } = require('../tools/reminders');
 require('dotenv').config();
 
@@ -308,6 +309,11 @@ function initReminderScheduler() {
   cron.schedule('* * * * *', async () => {
     await processDueReminders();
     await cleanupExpiredDeadlines();
+    try {
+      await impromptuService.processEscalations();
+    } catch (err) {
+      console.error('[Scheduler] impromptuService.processEscalations error:', err.message);
+    }
   });
 
   // Every 15 minutes: nudge user about pending (unconfirmed) deadlines

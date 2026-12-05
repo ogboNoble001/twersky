@@ -1,5 +1,6 @@
 const supabase = require('../db/client');
 const remindersTool = require('./reminders');
+const impromptuService = require('../services/impromptuService');
 
 const VALID_TYPES = new Set([
   'assignment',
@@ -115,6 +116,18 @@ async function create_deadline({
     .single();
 
   if (error) return { error: error.message };
+
+  try {
+    await impromptuService.evaluateDeadlineTrigger({
+      deadline: data,
+      isNew: true,
+      dueAtChanged: Boolean(isoDueAt),
+      detailsChanged: Boolean(details)
+    });
+  } catch (err) {
+    console.error('[Deadlines] impromptuService.evaluateDeadlineTrigger error (create):', err.message);
+  }
+
   return { success: true, deadline: data };
 }
 
@@ -175,6 +188,7 @@ async function update_deadline({
     if (!VALID_TYPES.has(type)) return { error: `Invalid type: ${type}` };
     patch.type = type;
   }
+  const detailsChanged = details !== undefined && details !== existing.details;
   if (details !== undefined) patch.details = details;
   if (date_text !== undefined) {
     patch.date_text = date_text;
@@ -230,6 +244,17 @@ async function update_deadline({
   let reminderCascade = null;
   if (status !== undefined && status !== existing.status) {
     reminderCascade = await cascadeDeadlineStatusToReminders(id, status);
+  }
+
+  try {
+    await impromptuService.evaluateDeadlineTrigger({
+      deadline: updated,
+      isNew: false,
+      dueAtChanged,
+      detailsChanged
+    });
+  } catch (err) {
+    console.error('[Deadlines] impromptuService.evaluateDeadlineTrigger error (update):', err.message);
   }
 
   return {

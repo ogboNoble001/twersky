@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const webhookRoutes = require('./routes/webhook');
+const impromptuRoutes = require('./routes/impromptu');
 const { initReminderScheduler } = require('./services/reminderScheduler');
 
 const app = express();
@@ -18,6 +19,9 @@ app.get('/health', (req, res) => {
 
 // WAHA Webhook route
 app.use('/webhooks', webhookRoutes);
+
+// Impromptu Alarm & SMS Bridge routes
+app.use('/api/impromptu', impromptuRoutes);
 
 app.listen(PORT, () => {
   console.log(`[Twersky] Server running on port ${PORT}`);

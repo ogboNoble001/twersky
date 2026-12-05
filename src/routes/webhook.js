@@ -7,6 +7,7 @@ const conversationState = require('../services/conversationState');
 const contextRelevance = require('../services/contextRelevance');
 const monitoredSources = require('../tools/monitoredSources');
 const adminAuthorization = require('../tools/adminAuthorization');
+const impromptuService = require('../services/impromptuService');
 
 // In-memory cache to prevent duplicate webhook delivery within 15 seconds
 const processedMessageIds = new Set();
@@ -54,15 +55,54 @@ async function processIncomingWebhook(bodyData, options = {}) {
     return { httpStatus: 200, body: { status: 'ignored_newsletter' } };
   }
 
-  // Rule 4: Owner DM fast-path
+  // Rule 4: Owner DM fast-path (check impromptu alert reply first)
   const authorizedUser = process.env.USER_PHONE_NUMBER;
+  const senderPhone = (msg.senderId || msg.chatId || '').split('@')[0].replace(/\D/g, '');
   if (msg.isDirectMessage && isAuthorizedUser(payload, authorizedUser)) {
+    try {
+      const replyResult = await impromptuService.handleWhatsappReply({
+        senderPhone: senderPhone || String(authorizedUser || '').replace(/\D/g, ''),
+        body: msg.body,
+        quotedMessageId: msg.replyToMessageId || null
+      });
+      const trimmedBody = (msg.body || '').trim();
+      const isPureAckOrCancel = /^(ok|okay|ack|got it|noted|thanks|thank you|cancel|stop|dismiss|snooze(?:\s+\d+)?)$/i.test(trimmedBody);
+      if (replyResult && replyResult.matched && replyResult.closed_count > 0 && (msg.replyToMessageId || isPureAckOrCancel)) {
+        return { httpStatus: 200, body: { status: 'impromptu_reply_handled', ...replyResult } };
+      }
+    } catch (err) {
+      console.error('[Webhook] impromptuService.handleWhatsappReply owner error:', err.message);
+    }
+
     if (options.onOwnerDm) {
       await options.onOwnerDm(payload, msg);
     } else {
       await orchestrateUserCommand(payload);
     }
     return { httpStatus: 200, body: { status: 'orchestrated' } };
+  }
+
+  // Rule 4b: Non-owner registered alert_recipients DM
+  if (!msg.isGroup && senderPhone) {
+    try {
+      const { data: recipient } = await supabase
+        .from('alert_recipients')
+        .select('id, phone_number')
+        .eq('phone_number', senderPhone)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (recipient) {
+        const replyResult = await impromptuService.handleWhatsappReply({
+          senderPhone,
+          body: msg.body,
+          quotedMessageId: msg.replyToMessageId || null
+        });
+        return { httpStatus: 200, body: { status: 'impromptu_reply_handled', ...replyResult } };
+      }
+    } catch (err) {
+      console.error('[Webhook] impromptuService.handleWhatsappReply recipient error:', err.message);
+    }
   }
 
   // Rule 5: Deterministic Monitored Sources check
