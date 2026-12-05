@@ -147,6 +147,18 @@ async function evaluateDeadlineTrigger(
     return { triggered: 0, sessions: [] };
   }
 
+  if (deadline.source_chat_id) {
+    const { data: sourceChat } = await db
+      .from('monitored_chats')
+      .select('metadata')
+      .eq('chat_id', deadline.source_chat_id)
+      .maybeSingle();
+
+    if (sourceChat?.metadata?.impromptu_enabled === false) {
+      return { triggered: 0, sessions: [], suppressedBySource: true };
+    }
+  }
+
   const { data: recipients, error: recError } = await db
     .from('alert_recipients')
     .select('*')
