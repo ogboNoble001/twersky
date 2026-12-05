@@ -36,7 +36,7 @@ class TwerskyMessagingService : FirebaseMessagingService() {
                         body = RegisterDeviceRequest(
                             phoneNumber = phoneNumber,
                             fcmToken = token,
-                            role = if (isBridge) "sms_bridge" else "recipient"
+                            role = if (isBridge) "sms_bridge" else "receiver"
                         )
                     )
                 }
