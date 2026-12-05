@@ -319,6 +319,9 @@ async function delete_deadlines({ ids, exclude_ids, course_code, status, delete_
       query = query.eq('status', status);
     }
   }
+  if (!hasIds && !hasExclude && !course_code && !status && delete_all) {
+    query = query.not('id', 'is', null);
+  }
 
   const { data, error } = await query;
   if (error) return { error: error.message };

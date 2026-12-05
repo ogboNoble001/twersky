@@ -57,6 +57,11 @@ Transitions reminder to `'stopped'` (`is_stopped = true`) or `'completed'` (`is_
 - **Required:** `id` (UUID)
 - **Returns:** `{ success: true, reminder }`
 
+### `delete_reminders({ ids, exclude_ids, course_code, status, delete_all })`
+Bulk-deletes multiple reminder rows at once (use `delete_all: true` when deleting every reminder, or `exclude_ids` to keep specific ones).
+- **Required (at least one):** `ids` (UUID array), `exclude_ids` (UUID array), `course_code`, `status`, or `delete_all: true`
+- **Returns:** `{ success: true, deleted_count, deleted }`
+
 ### `list_reminders({ deadline_id, is_standalone, status, course_code, limit })`
 Lists reminders ordered by `next_run_at ASC NULLS LAST`.
 - **Optional:** `deadline_id`, `is_standalone` (boolean), `status` (string or array), `course_code`, `limit` (default `50`)

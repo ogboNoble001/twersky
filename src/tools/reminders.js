@@ -478,6 +478,44 @@ async function reschedule_for_deadline(deadline_id, new_due_at) {
   return { success: true, updated_count: updated.length, reminders: updated };
 }
 
+/**
+ * Bulk-deletes multiple reminders at once (e.g., delete_all: true, exclude_ids, ids, course_code, or status).
+ * Includes a WHERE clause when delete_all: true so Supabase/PostgREST allows the delete.
+ */
+async function delete_reminders({ ids, exclude_ids, course_code, status, delete_all = false } = {}) {
+  const hasIds = Array.isArray(ids) && ids.length > 0;
+  const hasExclude = Array.isArray(exclude_ids) && exclude_ids.length > 0;
+  if (!hasIds && !hasExclude && !course_code && !status && !delete_all) {
+    return { error: 'Specify ids, exclude_ids, course_code, status, or delete_all: true.' };
+  }
+
+  let query = supabase.from('reminders').delete().select('id, topic, course_code, status');
+  if (hasIds) {
+    query = query.in('id', ids);
+  }
+  if (hasExclude) {
+    const quoted = exclude_ids.map(v => `"${String(v).replace(/"/g, '')}"`).join(',');
+    query = query.not('id', 'in', `(${quoted})`);
+  }
+  if (course_code) {
+    query = query.ilike('course_code', `%${String(course_code).trim()}%`);
+  }
+  if (status) {
+    if (Array.isArray(status)) {
+      query = query.in('status', status);
+    } else {
+      query = query.eq('status', status);
+    }
+  }
+  if (!hasIds && !hasExclude && !course_code && !status && delete_all) {
+    query = query.not('id', 'is', null);
+  }
+
+  const { data, error } = await query;
+  if (error) return { error: error.message };
+  return { success: true, deleted_count: (data || []).length, deleted: data || [] };
+}
+
 module.exports = {
   create_reminder,
   get_reminder,
@@ -487,6 +525,7 @@ module.exports = {
   resume_reminder,
   cancel_reminder,
   complete_reminder,
+  delete_reminders,
   list_reminders,
   reschedule_for_deadline,
   computeNextRunAt,

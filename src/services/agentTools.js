@@ -105,6 +105,8 @@ const tools = {
         cancel_reminder: remindersTool.cancel_reminder,
         complete: remindersTool.complete_reminder,
         complete_reminder: remindersTool.complete_reminder,
+        delete_many: remindersTool.delete_reminders,
+        delete_reminders: remindersTool.delete_reminders,
         list: remindersTool.list_reminders,
         list_reminders: remindersTool.list_reminders
       },
