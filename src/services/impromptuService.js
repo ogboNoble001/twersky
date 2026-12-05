@@ -1,6 +1,7 @@
 const supabase = require('../db/client');
 const { sendTextMessage } = require('./waha');
 const fcm = require('./fcm');
+const { callLLM } = require('./llm');
 const { normalizePhone } = require('../utils/helpers');
 
 const IMPROMPTU_WINDOW_MS = 12 * 60 * 60 * 1000; // 12 hours (43,200,000 ms)
@@ -507,11 +508,40 @@ async function recordAction(sessionId, { action, snooze_minutes } = {}, options 
  * @param {string} body
  * @returns {'seen_explicitly'|'cancelled_by_user'|null}
  */
-function classifyReplyIntent(body) {
+async function classifyReplyIntent(body, options = {}) {
   if (!body || typeof body !== 'string') return null;
-  const cleaned = body
+  const raw = body.trim();
+  if (!raw) return null;
+
+  const llmFn = options.llmFn || callLLM;
+  try {
+    const prompt = [
+      'You are classifying a WhatsApp DM reply to an urgent impromptu test/exam alarm.',
+      'Return ONLY a JSON object with one key "intent" whose value is one of:',
+      '- "seen_explicitly": the user acknowledges the alert, confirms they saw it, or says they are checking/going (e.g. "ok", "saw it", "on my way", "alright thanks heading there").',
+      '- "cancelled_by_user": the user says the session is cancelled/postponed/false alarm or wants to cancel the alarm.',
+      '- "unrelated": casual greeting, small talk, or unrelated question (e.g. "hi", "how are you?", "what is my schedule?").',
+      '',
+      `User reply: ${JSON.stringify(raw)}`,
+    ].join('\n');
+
+    const responseText = await llmFn(prompt);
+    const jsonMatch = String(responseText || '').match(/\{[\s\S]*\}/);
+    if (jsonMatch) {
+      const parsed = JSON.parse(jsonMatch[0]);
+      if (parsed.intent === 'seen_explicitly' || parsed.intent === 'cancelled_by_user') {
+        return parsed.intent;
+      }
+      if (parsed.intent === 'unrelated') {
+        return null;
+      }
+    }
+  } catch (err) {
+    console.warn('[ImpromptuService] LLM reply classification failed, falling back to keywords:', err.message);
+  }
+
+  const cleaned = raw
     .toLowerCase()
-    .trim()
     .replace(/[.!?]+$/g, '')
     .replace(/\s+/g, ' ');
 
@@ -571,7 +601,7 @@ async function handleWhatsappReply({ senderPhone, body = '', quotedMessageId = n
     return { matched: false, closed_count: 0 };
   }
 
-  const keywordIntent = classifyReplyIntent(body);
+  const keywordIntent = await classifyReplyIntent(body, options);
   const quotedMatches = quotedMessageId
     ? openSessions.filter((s) => s.whatsapp_message_id && s.whatsapp_message_id === quotedMessageId)
     : [];
