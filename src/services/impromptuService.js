@@ -345,10 +345,11 @@ async function processEscalations(options = {}) {
   for (const session of stage3Candidates || []) {
     const recipient = recipientById.get(session.recipient_id);
     const compactSms = formatCompactSms(session);
+    let bridgePushSucceeded = false;
 
     for (const bridge of smsBridges) {
       try {
-        await sendPushFn({
+        const pushRes = await sendPushFn({
           fcmToken: bridge.fcm_token,
           data: {
             type: 'impromptu_sms_dispatch',
@@ -359,9 +360,16 @@ async function processEscalations(options = {}) {
           },
           priority: 'high'
         });
+        if (!pushRes?.skipped && !pushRes?.error) {
+          bridgePushSucceeded = true;
+        }
       } catch (err) {
         console.error(`[Impromptu] Stage 3 SMS bridge push failed for session ${session.id}:`, err.message);
       }
+    }
+
+    if (!bridgePushSucceeded) {
+      continue;
     }
 
     const { error: updErr } = await db
@@ -461,7 +469,7 @@ async function recordAction(sessionId, { action, snooze_minutes } = {}, options 
     patch = { status: 'snoozed', snooze_until: snoozeUntil };
   } else if (action === 'evasion_detected') {
     patch = {
-      status: 'evaded',
+      status: existing.status,
       evasion_count: (existing.evasion_count || 0) + 1
     };
   } else {

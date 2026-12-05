@@ -376,4 +376,68 @@ describe('impromptuService 3-stage escalation & reply flows', () => {
     assert.equal(dispatched.status, 'sms_sent');
     assert.ok(dispatched.sms_sent_at);
   });
+
+  test('Stage 3 leaves push_sent_wait_ack when bridge push fails/skips, and evasion_detected preserves Stage 3 eligibility', async () => {
+    const t0 = new Date('2026-12-05T10:00:00.000Z');
+    const receiver = await createTestRecipient();
+    const bridge = await createTestRecipient({
+      label: 'Flaky Bridge',
+      role: 'sms_bridge',
+      fcm_token: 'flaky-bridge-token'
+    });
+    const deadline = await createTestDeadline({
+      type: 'test',
+      due_at: new Date(t0.getTime() + 4 * 3600 * 1000).toISOString()
+    });
+
+    const res = await impromptuService.evaluateDeadlineTrigger(
+      { deadline, isNew: true },
+      { now: t0, sendTextMessageFn: async () => ({ key: { id: 'wa-fix-1' } }) }
+    );
+    const session = res.sessions.find(s => s.recipient_id === receiver.id);
+
+    // Move to push_sent_wait_ack at T+10m
+    await impromptuService.processEscalations({
+      now: new Date(t0.getTime() + 10 * 60000),
+      sendPushFn: async () => ({ success: true })
+    });
+
+    // Evasion detected while in push_sent_wait_ack must keep status = push_sent_wait_ack
+    const evaded = await impromptuService.recordAction(session.id, { action: 'evasion_detected' });
+    assert.equal(evaded.evasion_count, 1);
+    assert.equal(evaded.status, 'push_sent_wait_ack');
+
+    // At T+30m, if all bridge pushes return skipped/error, status must stay push_sent_wait_ack
+    const t30 = new Date(t0.getTime() + 30 * 60000);
+    const failedEsc = await impromptuService.processEscalations({
+      now: t30,
+      sendPushFn: async () => ({ skipped: true, reason: 'fcm_not_configured' })
+    });
+    assert.equal(failedEsc.sms_dispatched, 0);
+
+    const { data: stillWaiting } = await supabase
+      .from('impromptu_sessions')
+      .select('*')
+      .eq('id', session.id)
+      .single();
+    assert.equal(stillWaiting.status, 'push_sent_wait_ack');
+
+    // Polling still sees it as pending
+    const pending = await impromptuService.getPendingSmsDispatches({ now: t30 });
+    assert.ok(pending.some(p => p.id === session.id));
+
+    // Once bridge push succeeds, Stage 3 transitions it to sms_sent
+    const okEsc = await impromptuService.processEscalations({
+      now: t30,
+      sendPushFn: async ({ fcmToken }) => (fcmToken === bridge.fcm_token ? { success: true } : { skipped: true })
+    });
+    assert.ok(okEsc.sms_dispatched >= 1);
+
+    const { data: sentRow } = await supabase
+      .from('impromptu_sessions')
+      .select('*')
+      .eq('id', session.id)
+      .single();
+    assert.equal(sentRow.status, 'sms_sent');
+  });
 });
