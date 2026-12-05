@@ -25,10 +25,12 @@ router.post('/register', async (req, res) => {
       fcm_token = null,
       device_id = null,
       role = 'receiver',
+      label = null,
       subscribed_types = ['test', 'exam']
     } = req.body || {};
 
     const normalizedRole = role === 'recipient' ? 'receiver' : role;
+    const resolvedLabel = (label && String(label).trim()) || String(phone_number).trim();
 
     if (!phone_number) {
       return res.status(400).json({ error: 'phone_number is required' });
@@ -43,6 +45,7 @@ router.post('/register', async (req, res) => {
           fcm_token,
           device_id,
           role: normalizedRole,
+          label: resolvedLabel,
           subscribed_types: Array.isArray(subscribed_types) ? subscribed_types : ['test', 'exam'],
           is_active: true,
           updated_at: new Date().toISOString()
