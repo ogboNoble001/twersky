@@ -88,21 +88,20 @@ async function checkRelevance(
   }
 
   const rules = filteringRules || (await fetchFilteringRules());
-  const routineClassRule = rules.ignore_routine_class_schedules
-    ? `\n- ROUTINE CLASS SCHEDULE FILTER (ACTIVE): Routine class/lecture schedules, tomorrow's timetable confirmations, or "lecturer is on his way / class holds at X" announcements MUST be classified as "chatter" (is_relevant: false) UNLESS the message explicitly signals high importance (e.g., "very important", "compulsory", "mandatory", "last class for the session", "test/exam/quiz", or "cancelled").`
-    : '';
-  const customRuleBlock =
-    Array.isArray(rules.custom_rules) && rules.custom_rules.length > 0
-      ? `\n- OWNER CUSTOM FILTERING RULES:\n${rules.custom_rules.map(r => `  * ${r}`).join('\n')}`
-      : '';
 
   const systemPrompt = `You are a strict relevance classifier for an academic WhatsApp assistant.
 Determine if the incoming message is:
 1. "deadline": Announces or updates an assignment, exam, test, report, project, lab, manual, or submission.
 2. "clarification": Clarifies, confirms, or answers an unresolved academic item or recent group question.
 3. "correction": Corrects or reschedules a previously mentioned date, course, or requirement.
-4. "class_change": Announces a cancelled, rescheduled, or moved lecture/class, OR a class explicitly marked very important / compulsory / last class for the session.
-5. "chatter": Casual conversation, greetings, jokes, unrelated spam, or routine class schedules filtered out by owner rules.${routineClassRule}${customRuleBlock}
+4. "class_change": Any class, lecture, timetable, venue, cancellation, or schedule announcement/confirmation.
+5. "chatter": Casual conversation, greetings, jokes, unrelated spam, or items excluded by owner_filtering_rules.
+
+OWNER FILTERING RULES (apply strictly to owner_filtering_rules in the payload):
+- For every boolean flag in owner_filtering_rules (e.g., ignore_routine_class_schedules):
+  * When true: classify matching items as "chatter" (is_relevant: false) UNLESS the message explicitly signals high importance (e.g., "very important", "compulsory", "mandatory", "last class for the session", "test/exam/quiz", or "cancelled").
+  * When false: do NOT filter those items out — classify them under their normal academic category (is_relevant: true).
+- Also obey every entry in owner_filtering_rules.custom_rules.
 
 Output strictly JSON:
 {
@@ -122,6 +121,7 @@ Output strictly JSON:
 
   const userPrompt = JSON.stringify(
     {
+      owner_filtering_rules: rules,
       incoming_message: text,
       recent_messages: recentSummary,
       unresolved_items: contextWindow.unresolved_items || []

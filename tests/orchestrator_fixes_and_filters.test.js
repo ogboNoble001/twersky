@@ -16,7 +16,7 @@ async function runTests() {
   console.log('PASS: formatLagosTime converts UTC to Africa/Lagos (+01:00) accurately.');
 
   // 2. Filtering rules injection in contextRelevance.checkRelevance
-  let capturedPromptEnabled = '';
+  let capturedUserPromptEnabled = '';
   await contextRelevance.checkRelevance(
     'CPE 301 9:30-10:30 Hall of mercy Confirmed',
     { recent_messages: [], unresolved_items: [] },
@@ -25,38 +25,42 @@ async function runTests() {
         ignore_routine_class_schedules: true,
         custom_rules: ['Ignore random motivational quotes']
       },
-      callLLMFn: async sysPrompt => {
-        capturedPromptEnabled = sysPrompt;
+      callLLMFn: async (_sysPrompt, userPrompt) => {
+        capturedUserPromptEnabled = userPrompt;
         return { is_relevant: false, category: 'chatter', reason: 'Routine class schedule', references_unresolved_ids: [] };
       }
     }
   );
-  assert(
-    capturedPromptEnabled.includes('ROUTINE CLASS SCHEDULE FILTER (ACTIVE)'),
-    'Expected routine class schedule filter in systemPrompt when enabled'
+  const parsedEnabled = JSON.parse(capturedUserPromptEnabled);
+  assert.strictEqual(
+    parsedEnabled.owner_filtering_rules.ignore_routine_class_schedules,
+    true,
+    'Expected owner_filtering_rules.ignore_routine_class_schedules=true in userPrompt'
   );
   assert(
-    capturedPromptEnabled.includes('Ignore random motivational quotes'),
-    'Expected custom_rules in systemPrompt'
+    parsedEnabled.owner_filtering_rules.custom_rules.includes('Ignore random motivational quotes'),
+    'Expected custom_rules in owner_filtering_rules'
   );
 
-  let capturedPromptDisabled = '';
+  let capturedUserPromptDisabled = '';
   await contextRelevance.checkRelevance(
     'CPE 301 9:30-10:30 Hall of mercy Confirmed',
     { recent_messages: [], unresolved_items: [] },
     {
       filteringRules: { ignore_routine_class_schedules: false, custom_rules: [] },
-      callLLMFn: async sysPrompt => {
-        capturedPromptDisabled = sysPrompt;
+      callLLMFn: async (_sysPrompt, userPrompt) => {
+        capturedUserPromptDisabled = userPrompt;
         return { is_relevant: true, category: 'class_change', reason: 'Filter off', references_unresolved_ids: [] };
       }
     }
   );
-  assert(
-    !capturedPromptDisabled.includes('ROUTINE CLASS SCHEDULE FILTER (ACTIVE)'),
-    'Did not expect routine class schedule filter when disabled'
+  const parsedDisabled = JSON.parse(capturedUserPromptDisabled);
+  assert.strictEqual(
+    parsedDisabled.owner_filtering_rules.ignore_routine_class_schedules,
+    false,
+    'Expected owner_filtering_rules.ignore_routine_class_schedules=false in userPrompt'
   );
-  console.log('PASS: contextRelevance injects filtering_rules & custom_rules dynamically.');
+  console.log('PASS: contextRelevance injects owner_filtering_rules & custom_rules dynamically.');
 
   // 3. Step 2 Honest Guard when a tool fails (missing action)
   let capturedStep2Prompt = '';
