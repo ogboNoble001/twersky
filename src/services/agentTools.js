@@ -164,7 +164,7 @@ const tools = {
     return { success: true, deleted: data };
   },
 
-  async update_user_preference({ user_name, formatting_style, use_name, filtering_rules, ignore_routine_class_schedules, add_custom_rule, remove_custom_rule }) {
+  async update_user_preference({ user_name, formatting_style, use_name, filtering_rules, ignore_routine_class_schedules, add_custom_rule, remove_custom_rule, default_reminder_config }) {
     const { data: prefRow } = await supabase
       .from('monitored_chats')
       .select('name')
@@ -221,6 +221,13 @@ const tools = {
       const target = String(remove_custom_rule).trim().toLowerCase();
       const existing = Array.isArray(current.filtering_rules.custom_rules) ? current.filtering_rules.custom_rules : [];
       current.filtering_rules.custom_rules = existing.filter(r => !r.toLowerCase().includes(target));
+    }
+    if (default_reminder_config !== undefined) {
+      if (default_reminder_config === null) {
+        delete current.default_reminder_config;
+      } else if (typeof default_reminder_config === 'object') {
+        current.default_reminder_config = default_reminder_config;
+      }
     }
 
     let data, error;

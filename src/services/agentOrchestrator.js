@@ -247,7 +247,7 @@ Owner Helper Tools:
 - query_context({ group_name, course_code, person_name }): Retrieve recent messages/chat history from a monitored or live WhatsApp group, plus deadlines and timetable. MUST call when the user asks to check, read, or summarize recent/last N messages in a group.
 - save_contact({ phone_number, display_name, role, trusted_for_class_changes }): Save or label a contact with a display name, academic role, and optional class-change trust flag (omit phone_number to resolve from the latest raw message).
 - delete_contact({ display_name, phone_number }): Delete a stored contact by display_name or phone_number.
-- update_user_preference({ user_name, formatting_style, use_name, ignore_routine_class_schedules, add_custom_rule, remove_custom_rule }): Update owner preferences or general filtering rules (e.g., use_name, formatting_style, ignore_routine_class_schedules: true/false, or adding/removing custom filtering rules).
+- update_user_preference({ user_name, formatting_style, use_name, ignore_routine_class_schedules, add_custom_rule, remove_custom_rule, default_reminder_config }): Update owner preferences, general filtering rules, or global default_reminder_config for auto-tracked deadlines (e.g., { schedule_type: "interval", interval_minutes: 30 } or 270 for 4h30m, { schedule_type: "fixed_times", fixed_times: ["08:00","20:00"] }, or { schedule_type: "relative_offset", relative_offset_minutes: 60 }).
 - update_class_status({ course_code, is_cancelled }): Mark a course's class as cancelled or restored in timetable_entries and pause/resume active deadlines for that course_code.
 
 Output strictly JSON:
@@ -493,6 +493,56 @@ Output strictly JSON:
         executionResults.push({ tool: toolName, args, result });
       } catch (e) {
         executionResults.push({ tool: toolName, error: e.message });
+      }
+    }
+  }
+
+  // Auto-track: deterministically create a linked reminder when auto_track is enabled for the group
+  if (monitoredSource?.auto_track && typeof tools.reminders === 'function') {
+    const hasExplicitReminder = executionResults.some(
+      r => r.tool === 'reminders' && r.result?.success && (r.args?.action === 'create' || r.args?.action === 'create_reminder')
+    );
+    if (!hasExplicitReminder) {
+      const groupCfg =
+        monitoredSource.default_reminder_config && Object.keys(monitoredSource.default_reminder_config).length > 0
+          ? monitoredSource.default_reminder_config
+          : null;
+      const globalCfg =
+        userPreferences.default_reminder_config && Object.keys(userPreferences.default_reminder_config).length > 0
+          ? userPreferences.default_reminder_config
+          : null;
+      const reminderCfg = groupCfg || globalCfg || {
+        schedule_type: 'relative_offset',
+        relative_offset_minutes: 60
+      };
+
+      for (const r of executionResults) {
+        if (
+          r.tool === 'deadlines' &&
+          (r.args?.action === 'create' || r.args?.action === 'create_deadline') &&
+          r.result?.success &&
+          r.result?.deadline?.id &&
+          r.result?.deadline?.due_at &&
+          r.result?.deadline?.status === 'active'
+        ) {
+          try {
+            const remRes = await tools.reminders({
+              action: 'create_reminder',
+              topic: r.result.deadline.title,
+              course_code: r.result.deadline.course_code,
+              deadline_id: r.result.deadline.id,
+              source_chat_id: msg.chatId,
+              ...reminderCfg
+            });
+            executionResults.push({
+              tool: 'reminders',
+              args: { action: 'create_reminder', deadline_id: r.result.deadline.id, auto_track: true, ...reminderCfg },
+              result: remRes
+            });
+          } catch (remErr) {
+            executionResults.push({ tool: 'reminders', error: remErr.message });
+          }
+        }
       }
     }
   }
