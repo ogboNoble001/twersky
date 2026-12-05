@@ -53,7 +53,8 @@ class TwerskySmsReceiver : BroadcastReceiver() {
                     if (serverUrl.isNotBlank() && apiKey.isNotBlank()) {
                         TwerskyApi.create(serverUrl).ackDelivery(
                             apiKey = apiKey,
-                            body = AckDeliveryRequest(sessionId = parsed.sessionId, channel = "sms")
+                            sessionId = parsed.sessionId,
+                            body = AckDeliveryRequest(channel = "sms")
                         )
                     }
                 } catch (_: Exception) {

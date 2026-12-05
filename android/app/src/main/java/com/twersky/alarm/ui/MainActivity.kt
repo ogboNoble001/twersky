@@ -169,7 +169,7 @@ class MainActivity : ComponentActivity() {
                     body = RegisterDeviceRequest(
                         phoneNumber = trimmedPhone,
                         fcmToken = fcmToken,
-                        isBridgeDevice = bridgeEnabled
+                        role = if (bridgeEnabled) "sms_bridge" else "recipient"
                     )
                 )
                 statusMessage = if (response.isSuccessful) {

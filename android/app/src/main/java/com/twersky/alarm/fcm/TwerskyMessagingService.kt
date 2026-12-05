@@ -36,7 +36,7 @@ class TwerskyMessagingService : FirebaseMessagingService() {
                         body = RegisterDeviceRequest(
                             phoneNumber = phoneNumber,
                             fcmToken = token,
-                            isBridgeDevice = isBridge
+                            role = if (isBridge) "sms_bridge" else "recipient"
                         )
                     )
                 }
@@ -82,7 +82,8 @@ class TwerskyMessagingService : FirebaseMessagingService() {
                 if (serverUrl.isNotBlank() && apiKey.isNotBlank()) {
                     TwerskyApi.create(serverUrl).ackDelivery(
                         apiKey = apiKey,
-                        body = AckDeliveryRequest(sessionId = sessionId, channel = "fcm")
+                        sessionId = sessionId,
+                        body = AckDeliveryRequest(channel = "fcm")
                     )
                 }
             } catch (_: Exception) {

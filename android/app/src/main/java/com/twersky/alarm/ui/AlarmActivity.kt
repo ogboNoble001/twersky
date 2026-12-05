@@ -64,9 +64,9 @@ class AlarmActivity : ComponentActivity() {
                 ) {
                     AlarmScreen(
                         sessionId = sessionId,
-                        onResolveCheckNow = { handleAction(sessionId, "RESOLVED_CHECK_NOW", "check_now") },
+                        onResolveCheckNow = { handleAction(sessionId, "RESOLVED_CHECK_NOW", "seen_explicitly") },
                         onSnooze = { handleSnooze(sessionId) },
-                        onCancelSession = { handleAction(sessionId, "RESOLVED_CANCELLED", "cancel_session") }
+                        onCancelSession = { handleAction(sessionId, "RESOLVED_CANCELLED", "cancelled_by_user") }
                     )
                 }
             }
@@ -113,7 +113,7 @@ class AlarmActivity : ComponentActivity() {
                 val dao = AppDatabase.getInstance(applicationContext).impromptuDao()
                 dao.updateStatus(sessionId, "SNOOZED", snoozeUntilMs)
                 AlarmScheduler.scheduleSnooze(applicationContext, sessionId, snoozeMinutes)
-                postActionBestEffort(sessionId, "snooze", snoozeMinutes)
+                postActionBestEffort(sessionId, "snoozed", snoozeMinutes)
             }
         }
         stopService(Intent(this, AlarmForegroundService::class.java))
@@ -132,8 +132,8 @@ class AlarmActivity : ComponentActivity() {
             if (serverUrl.isNotBlank() && apiKey.isNotBlank()) {
                 TwerskyApi.create(serverUrl).sendAction(
                     apiKey = apiKey,
+                    sessionId = sessionId,
                     body = SessionActionRequest(
-                        sessionId = sessionId,
                         action = action,
                         snoozeMinutes = snoozeMinutes
                     )

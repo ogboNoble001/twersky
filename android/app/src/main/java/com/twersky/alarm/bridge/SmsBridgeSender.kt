@@ -99,7 +99,7 @@ object SmsBridgeSender {
         val response = api.getPendingBridgeSms(apiKey)
         if (!response.isSuccessful) return 0
 
-        val messages = response.body()?.messages.orEmpty()
+        val messages = response.body()?.pending.orEmpty()
         var sentCount = 0
         for (msg in messages) {
             val result = sendSms(
