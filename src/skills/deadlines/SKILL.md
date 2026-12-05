@@ -48,8 +48,8 @@ Hard-deletes a deadline row (`ON DELETE CASCADE` removes linked reminders).
 - **Returns:** `{ success: true, deleted }`
 
 ### `delete_deadlines({ ids, exclude_ids, course_code, status, delete_all })`
-Bulk-deletes multiple deadline rows at once (use `exclude_ids` when the user says "delete all other deadlines except X").
-- **Optional:** `ids` (UUID array), `exclude_ids` (UUID array), `course_code`, `status`, `delete_all` (boolean)
+Bulk-deletes multiple deadline rows at once (use `exclude_ids` when the user says "delete all other deadlines except X", or `delete_all: true` when deleting every deadline).
+- **Required (at least one):** `ids` (UUID array), `exclude_ids` (UUID array), `course_code`, `status`, or `delete_all: true` (never call with empty args)
 - **Returns:** `{ success: true, deleted_count, deleted }`
 
 ### `list_deadlines({ status, course_code, type, source_chat_id, due_before, due_after, limit })`
@@ -73,3 +73,4 @@ Searches `title`, `course_code`, `details`, and `date_text` case-insensitively. 
 - Delete one or multiple deadlines:
   - `deadlines({ action: "delete_deadline", id: "<uuid>" })`
   - `deadlines({ action: "delete_deadlines", exclude_ids: ["<uuid-to-keep>"] })`
+  - `deadlines({ action: "delete_deadlines", delete_all: true })`
