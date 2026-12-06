@@ -3,6 +3,7 @@ const axios = require('axios');
 const supabase = require('../db/client');
 const { sendTextMessage } = require('./waha');
 const impromptuService = require('../services/impromptuService');
+const fcm = require('./fcm');
 const { computeNextRunAt, syncLegacyFlags } = require('../tools/reminders');
 require('dotenv').config();
 
@@ -46,8 +47,10 @@ function calculateEscalatingInterval(baseIntervalMinutes, deadlineTimestamp) {
  * @param {Date|string} [options.now] - Optional reference clock for testing
  */
 async function processDueReminders(options = {}) {
-  const stats = { processed: 0, sent: 0, completed: 0, expired: 0, skipped: 0 };
+  const stats = { processed: 0, sent: 0, app_rings: 0, completed: 0, expired: 0, skipped: 0 };
   const sendFn = options.sendTextMessageFn || sendTextMessage;
+  const sendPushFn = options.sendPushFn || fcm.sendDataPush;
+  const db = options.supabaseClient || supabase;
   const nowDate = options.now ? new Date(options.now) : new Date();
   const nowIso = nowDate.toISOString();
 
@@ -156,6 +159,37 @@ async function processDueReminders(options = {}) {
         console.log(`[Scheduler] Reminder sent to ${destChat} for "${reminder.topic}".`);
       } catch (sendErr) {
         console.error(`[Scheduler] Failed to send reminder ${reminder.id}:`, sendErr.message);
+      }
+
+      if (reminder.conditions?.ring_app) {
+        try {
+          const { data: receivers } = await db
+            .from('alert_recipients')
+            .select('id, fcm_token')
+            .eq('is_active', true)
+            .eq('role', 'receiver');
+
+          for (const rec of receivers || []) {
+            if (!rec.fcm_token) continue;
+            const pushRes = await sendPushFn({
+              fcmToken: rec.fcm_token,
+              data: {
+                type: 'impromptu_alarm',
+                session_id: `rem-${reminder.id}-${nowDate.getTime()}`,
+                title: reminder.topic,
+                course_code: courseCode || 'REMINDER',
+                due_at: reminder.next_run_at || nowIso,
+                details: linkedDeadline?.details || 'Personal Twersky Alarm'
+              },
+              priority: 'high'
+            });
+            if (!pushRes?.skipped && !pushRes?.error) {
+              stats.app_rings += 1;
+            }
+          }
+        } catch (ringErr) {
+          console.error(`[Scheduler] Failed to ring app for reminder ${reminder.id}:`, ringErr.message);
+        }
       }
 
       const newRunCount = (reminder.run_count || 0) + 1;

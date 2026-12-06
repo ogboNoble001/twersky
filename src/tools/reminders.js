@@ -143,7 +143,8 @@ async function create_reminder({
   conditions = { stop_when_done: true },
   max_runs = null,
   target_chat_id = null,
-  source_chat_id = null
+  source_chat_id = null,
+  ring_app = false
 } = {}) {
   if (!topic) {
     return { error: 'topic is required.' };
@@ -178,6 +179,11 @@ async function create_reminder({
     }
   }
 
+  const mergedConditions = {
+    ...(conditions && typeof conditions === 'object' ? conditions : { stop_when_done: true }),
+    ...(ring_app ? { ring_app: true } : {})
+  };
+
   const computedNextRun =
     next_run_at && schedule_type !== 'relative_offset'
       ? new Date(next_run_at).toISOString()
@@ -205,7 +211,7 @@ async function create_reminder({
       : null,
     next_run_at: computedNextRun,
     timezone: timezone || 'Africa/Lagos',
-    conditions: conditions || { stop_when_done: true },
+    conditions: mergedConditions,
     status: 'active',
     is_done: false,
     is_stopped: false,
