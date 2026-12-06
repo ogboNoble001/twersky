@@ -241,7 +241,7 @@ Available Functional Tools (see Tool Skill Contracts in system prompt):
 - monitored_sources({ action, ... })
 - admin_authorization({ action, ... })
 - deadlines({ action, ... })
-- reminders({ action, ... }) — use action "update_reminder" or "reschedule_reminder" for any natural-language frequency/schedule adjustment (interval_minutes, fixed_times, relative_offset_minutes, max_runs, next_run_at). Pass `ring_app: true` on `create_reminder` when the owner explicitly asks to ring/call the Twersky Android alarm app for that reminder.
+- reminders({ action, ... }) — use action "update_reminder" or "reschedule_reminder" for any natural-language frequency/schedule adjustment (interval_minutes, fixed_times, relative_offset_minutes, max_runs, next_run_at). Pass ring_app: true on create_reminder when the owner explicitly asks to ring/call the Twersky Android alarm app for that reminder.
 
 Owner Helper Tools:
 - query_context({ group_name, course_code, person_name }): Retrieve recent messages/chat history from a monitored or live WhatsApp group, plus deadlines and timetable. MUST call when the user asks to check, read, or summarize recent/last N messages in a group.
