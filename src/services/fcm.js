@@ -12,9 +12,11 @@ function getMessaging() {
     return null;
   }
 
-  let admin;
+  let appMod;
+  let msgMod;
   try {
-    admin = require('firebase-admin');
+    appMod = require('firebase-admin/app');
+    msgMod = require('firebase-admin/messaging');
   } catch (err) {
     if (!initAttempted) {
       console.warn('[FCM] firebase-admin is not installed; skipping FCM push.');
@@ -24,17 +26,17 @@ function getMessaging() {
   }
 
   try {
-    if (!admin.apps || admin.apps.length === 0) {
+    if (appMod.getApps().length === 0) {
       const trimmed = rawCreds.trim();
       const jsonStr = trimmed.startsWith('{')
         ? trimmed
         : Buffer.from(trimmed, 'base64').toString('utf8');
       const serviceAccount = JSON.parse(jsonStr);
-      admin.initializeApp({
-        credential: admin.credential.cert(serviceAccount)
+      appMod.initializeApp({
+        credential: appMod.cert(serviceAccount)
       });
     }
-    cachedMessaging = admin.messaging();
+    cachedMessaging = msgMod.getMessaging();
     return cachedMessaging;
   } catch (err) {
     if (!initAttempted) {
