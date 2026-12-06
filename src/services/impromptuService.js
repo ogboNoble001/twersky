@@ -1,12 +1,13 @@
 const supabase = require('../db/client');
 const { sendTextMessage } = require('./waha');
 const fcm = require('./fcm');
+const termii = require('./termii');
 const { callLLM } = require('./llm');
 const { normalizePhone } = require('../utils/helpers');
 
 const IMPROMPTU_WINDOW_MS = 12 * 60 * 60 * 1000; // 12 hours (43,200,000 ms)
 const STAGE2_DELAY_MS = 10 * 60 * 1000; // 10 minutes after WhatsApp sent
-const STAGE3_DELAY_MS = 20 * 60 * 1000; // 20 minutes after push sent (T+30 min total)
+const STAGE3_DELAY_MS = 5 * 60 * 1000; // 5 minutes after push sent (T+15 min total)
 
 const IMPROMPTU_TYPES = new Set(['test', 'exam']);
 const ACTIVE_DEADLINE_STATUSES = new Set(['active', 'pending']);
@@ -266,6 +267,8 @@ async function processEscalations(options = {}) {
   const nowMs = nowDate.getTime();
   const nowIso = nowDate.toISOString();
   const sendPushFn = options.sendPushFn || fcm.sendDataPush;
+  const sendTermiiSmsFn = options.sendTermiiSmsFn || termii.sendTermiiSms;
+  const termiiEnabled = options.termiiConfigured ?? Boolean(process.env.TERMII_API_KEY);
   const db = options.supabaseClient || supabase;
 
   let pushesSent = 0;
@@ -343,7 +346,7 @@ async function processEscalations(options = {}) {
     }
   }
 
-  // Stage 3: push_sent_wait_ack (>= 20 min after push_sent_at)
+  // Stage 3: push_sent_wait_ack (>= 5 min after push_sent_at)
   const stage3CutoffIso = new Date(nowMs - STAGE3_DELAY_MS).toISOString();
   const { data: stage3Candidates, error: s3Err } = await db
     .from('impromptu_sessions')
@@ -358,30 +361,48 @@ async function processEscalations(options = {}) {
   for (const session of stage3Candidates || []) {
     const recipient = recipientById.get(session.recipient_id);
     const compactSms = formatCompactSms(session);
-    let bridgePushSucceeded = false;
+    let smsSucceeded = false;
 
-    for (const bridge of smsBridges) {
+    if (termiiEnabled && recipient?.phone_number) {
       try {
-        const pushRes = await sendPushFn({
-          fcmToken: bridge.fcm_token,
-          data: {
-            type: 'impromptu_sms_dispatch',
-            session_id: session.id,
-            deadline_id: session.deadline_id,
-            to_phone: recipient?.phone_number || '',
-            sms_body: compactSms
-          },
-          priority: 'high'
+        const termiiRes = await sendTermiiSmsFn({
+          to: recipient.phone_number,
+          sms: compactSms
         });
-        if (!pushRes?.skipped && !pushRes?.error) {
-          bridgePushSucceeded = true;
+        if (termiiRes?.success) {
+          smsSucceeded = true;
+        } else if (termiiRes?.error) {
+          console.error(`[Impromptu] Stage 3 Termii SMS failed for session ${session.id}:`, termiiRes.error);
         }
       } catch (err) {
-        console.error(`[Impromptu] Stage 3 SMS bridge push failed for session ${session.id}:`, err.message);
+        console.error(`[Impromptu] Stage 3 Termii SMS error for session ${session.id}:`, err.message);
       }
     }
 
-    if (!bridgePushSucceeded) {
+    if (!smsSucceeded) {
+      for (const bridge of smsBridges) {
+        try {
+          const pushRes = await sendPushFn({
+            fcmToken: bridge.fcm_token,
+            data: {
+              type: 'impromptu_sms_dispatch',
+              session_id: session.id,
+              deadline_id: session.deadline_id,
+              to_phone: recipient?.phone_number || '',
+              sms_body: compactSms
+            },
+            priority: 'high'
+          });
+          if (!pushRes?.skipped && !pushRes?.error) {
+            smsSucceeded = true;
+          }
+        } catch (err) {
+          console.error(`[Impromptu] Stage 3 SMS bridge push failed for session ${session.id}:`, err.message);
+        }
+      }
+    }
+
+    if (!smsSucceeded) {
       continue;
     }
 

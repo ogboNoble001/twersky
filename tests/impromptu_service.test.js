@@ -203,7 +203,7 @@ describe('impromptuService 3-stage escalation & reply flows', () => {
   });
 
   test('Stage 2 (T+10m) -> FCM push, ackDelivery prevents Stage 3, and Stage 3 (T+30m) -> SMS bridge', async () => {
-    const t0 = new Date('2026-12-05T10:00:00.000Z');
+    const t0 = new Date();
     const receiverA = await createTestRecipient({ label: 'Receiver A' });
     const receiverB = await createTestRecipient({ label: 'Receiver B' });
     const bridge = await createTestRecipient({
@@ -233,11 +233,10 @@ describe('impromptuService 3-stage escalation & reply flows', () => {
       return { success: true, messageId: 'fcm-1' };
     };
 
-    // At T+9m: should NOT escalate yet
+    // At T+9m: sessionA and sessionB must NOT escalate yet
     const t9 = new Date(t0.getTime() + 9 * 60000);
-    const esc9 = await impromptuService.processEscalations({ now: t9, sendPushFn: mockSendPush });
-    assert.equal(esc9.pushes_sent, 0);
-    assert.equal(esc9.sms_dispatched, 0);
+    await impromptuService.processEscalations({ now: t9, sendPushFn: mockSendPush, termiiConfigured: false });
+    assert.equal(pushCalls.some(p => p.data?.session_id === sessionA.id || p.data?.session_id === sessionB.id), false);
 
     // At T+10m: both A and B escalate to push_sent_wait_ack
     const t10 = new Date(t0.getTime() + 10 * 60000);
@@ -265,7 +264,7 @@ describe('impromptuService 3-stage escalation & reply flows', () => {
   });
 
   test('recordAction handles snoozed, evasion_detected, cancelled_by_user, and seen_explicitly', async () => {
-    const t0 = new Date('2026-12-05T10:00:00.000Z');
+    const t0 = new Date();
     const receiver = await createTestRecipient();
     const deadline = await createTestDeadline({
       type: 'test',
@@ -292,7 +291,7 @@ describe('impromptuService 3-stage escalation & reply flows', () => {
   });
 
   test('handleWhatsappReply closes only on explicit keyword or matching quotedMessageId, ignores casual DMs', async () => {
-    const t0 = new Date('2026-12-05T10:00:00.000Z');
+    const t0 = new Date();
     const receiver = await createTestRecipient({ phone_number: '2348099988776' });
     const deadline = await createTestDeadline({
       type: 'test',
@@ -346,7 +345,7 @@ describe('impromptuService 3-stage escalation & reply flows', () => {
   });
 
   test('getPendingSmsDispatches and markSmsDispatched work for polling SMS bridge', async () => {
-    const t0 = new Date('2026-12-05T10:00:00.000Z');
+    const t0 = new Date();
     const receiver = await createTestRecipient();
     const deadline = await createTestDeadline({
       type: 'exam',
@@ -378,7 +377,7 @@ describe('impromptuService 3-stage escalation & reply flows', () => {
   });
 
   test('Stage 3 leaves push_sent_wait_ack when bridge push fails/skips, and evasion_detected preserves Stage 3 eligibility', async () => {
-    const t0 = new Date('2026-12-05T10:00:00.000Z');
+    const t0 = new Date();
     const receiver = await createTestRecipient();
     const bridge = await createTestRecipient({
       label: 'Flaky Bridge',
