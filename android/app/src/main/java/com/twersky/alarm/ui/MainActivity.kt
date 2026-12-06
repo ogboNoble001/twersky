@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -35,6 +36,7 @@ import com.twersky.alarm.data.ImpromptuSessionEntity
 import com.twersky.alarm.data.SettingsRepository
 import com.twersky.alarm.network.RegisterDeviceRequest
 import com.twersky.alarm.network.TwerskyApi
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -74,9 +76,18 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         super.onCreate(savedInstanceState)
         settingsRepository = SettingsRepository(applicationContext)
+
+        // Clean up any stale local test-* sessions on app startup so they cannot re-trigger
+        lifecycleScope.launch(Dispatchers.IO) {
+            val dao = AppDatabase.getInstance(applicationContext).impromptuDao()
+            AlarmScheduler.resolveTestSessions(applicationContext, dao)
+        }
 
         setContent {
             TwerskyTheme {

@@ -17,23 +17,31 @@ class BootReceiver : BroadcastReceiver() {
         }
 
         val pendingResult = goAsync()
+        val appContext = context.applicationContext
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val dao = AppDatabase.getInstance(context.applicationContext).impromptuDao()
+                val dao = AppDatabase.getInstance(appContext).impromptuDao()
+                // Never re-trigger local test-* sessions on boot; mark them resolved
+                AlarmScheduler.resolveTestSessions(appContext, dao)
+
                 val unresolved = dao.getUnresolvedSessions().first()
                 val now = System.currentTimeMillis()
+                var triggeredImmediate = false
                 for (session in unresolved) {
+                    if (AlarmScheduler.isTestSession(session.sessionId)) continue
+
                     val snoozeUntil = session.snoozeUntilMs
                     if (session.status == "SNOOZED" && snoozeUntil != null && snoozeUntil > now) {
                         AlarmScheduler.scheduleExact(
-                            context.applicationContext,
+                            appContext,
                             session.sessionId,
                             snoozeUntil,
                             requestCodeOffset = 1
                         )
-                    } else {
+                    } else if (!triggeredImmediate) {
+                        triggeredImmediate = true
                         AlarmScheduler.triggerImmediate(
-                            context.applicationContext,
+                            appContext,
                             session.sessionId
                         )
                     }

@@ -50,4 +50,21 @@ class SessionDeduplicationTest {
         assertFalse(AlarmScheduler.isUnresolvedStatus("RESOLVED_CHECK_NOW"))
         assertFalse(AlarmScheduler.isUnresolvedStatus("RESOLVED_CANCELLED"))
     }
+
+    @Test
+    fun `isTestSession identifies test- prefix`() {
+        assertTrue(AlarmScheduler.isTestSession("test-1796466073631"))
+        assertFalse(AlarmScheduler.isTestSession("sess-123"))
+    }
+
+    @Test
+    fun `shouldReringOnScreenOff only returns true for real PENDING or ACTIVE sessions`() {
+        assertTrue(AlarmScheduler.shouldReringOnScreenOff(ImpromptuSessionEntity(sessionId = "sess-1", status = "PENDING")))
+        assertTrue(AlarmScheduler.shouldReringOnScreenOff(ImpromptuSessionEntity(sessionId = "sess-2", status = "ACTIVE")))
+
+        assertFalse(AlarmScheduler.shouldReringOnScreenOff(ImpromptuSessionEntity(sessionId = "sess-3", status = "SNOOZED")))
+        assertFalse(AlarmScheduler.shouldReringOnScreenOff(ImpromptuSessionEntity(sessionId = "sess-4", status = "RESOLVED_CHECK_NOW")))
+        assertFalse(AlarmScheduler.shouldReringOnScreenOff(ImpromptuSessionEntity(sessionId = "test-123", status = "PENDING")))
+        assertFalse(AlarmScheduler.shouldReringOnScreenOff(null))
+    }
 }

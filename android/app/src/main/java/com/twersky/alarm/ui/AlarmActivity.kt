@@ -52,18 +52,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.twersky.alarm.alarm.AlarmForegroundService
 import com.twersky.alarm.alarm.AlarmScheduler
 import com.twersky.alarm.data.AppDatabase
@@ -73,7 +72,9 @@ import com.twersky.alarm.network.SessionActionRequest
 import com.twersky.alarm.network.TwerskyApi
 import com.twersky.alarm.ui.theme.LocalTwerskyColors
 import com.twersky.alarm.ui.theme.TwerskyTheme
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -84,6 +85,7 @@ import java.util.Locale
 class AlarmActivity : ComponentActivity() {
 
     private var activeSessionId by mutableStateOf("")
+    private var actionHandled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -135,50 +137,70 @@ class AlarmActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun handleAction(sessionId: String, dbStatus: String, apiAction: String) {
-        withContext(Dispatchers.IO) {
-            val dao = AppDatabase.getInstance(applicationContext).impromptuDao()
+    private fun handleAction(sessionId: String, dbStatus: String, apiAction: String) {
+        if (actionHandled) return
+        actionHandled = true
+
+        val appContext = applicationContext
+        if (sessionId.isNotBlank()) {
+            AlarmScheduler.cancelScheduled(appContext, sessionId)
+        }
+        stopService(Intent(this, AlarmForegroundService::class.java))
+        finish()
+
+        backgroundScope.launch {
+            val dao = AppDatabase.getInstance(appContext).impromptuDao()
             if (sessionId.isNotBlank()) {
                 dao.updateStatus(sessionId, dbStatus, null)
-                AlarmScheduler.cancelScheduled(applicationContext, sessionId)
-                postActionBestEffort(sessionId, apiAction, null)
             }
             // Clear any leftover local test sessions so they cannot re-trigger
-            val unresolved = dao.getUnresolvedSessions().first()
-            for (testSession in unresolved) {
-                if (testSession.sessionId.startsWith("test-")) {
-                    dao.updateStatus(testSession.sessionId, dbStatus, null)
-                    AlarmScheduler.cancelScheduled(applicationContext, testSession.sessionId)
-                }
+            AlarmScheduler.resolveTestSessions(appContext, dao, resolvedStatus = dbStatus)
+            if (sessionId.isNotBlank() && !AlarmScheduler.isTestSession(sessionId)) {
+                postActionBestEffort(appContext, sessionId, apiAction, null)
             }
         }
-        stopService(Intent(this, AlarmForegroundService::class.java))
-        finish()
     }
 
-    private suspend fun handleSnooze(sessionId: String) {
-        withContext(Dispatchers.IO) {
-            if (sessionId.isNotBlank()) {
-                val settings = SettingsRepository(applicationContext)
-                val snoozeMinutes = settings.snoozeMinutes.first()
-                val snoozeUntilMs = System.currentTimeMillis() + snoozeMinutes * 60_000L
-                val dao = AppDatabase.getInstance(applicationContext).impromptuDao()
-                dao.updateStatus(sessionId, "SNOOZED", snoozeUntilMs)
-                AlarmScheduler.scheduleSnooze(applicationContext, sessionId, snoozeMinutes)
-                postActionBestEffort(sessionId, "snoozed", snoozeMinutes)
-            }
-        }
+    private fun handleSnooze(sessionId: String) {
+        if (actionHandled) return
+        actionHandled = true
+
+        val appContext = applicationContext
         stopService(Intent(this, AlarmForegroundService::class.java))
         finish()
+
+        backgroundScope.launch {
+            val dao = AppDatabase.getInstance(appContext).impromptuDao()
+            var snoozeMinutesToSync: Int? = null
+            if (sessionId.isNotBlank()) {
+                val settings = SettingsRepository(appContext)
+                val snoozeMinutes = settings.snoozeMinutes.first()
+                snoozeMinutesToSync = snoozeMinutes
+                val snoozeUntilMs = System.currentTimeMillis() + snoozeMinutes * 60_000L
+                dao.updateStatus(sessionId, "SNOOZED", snoozeUntilMs)
+                AlarmScheduler.scheduleSnooze(appContext, sessionId, snoozeMinutes)
+            }
+            // Clear any leftover local test sessions so they cannot re-trigger
+            AlarmScheduler.resolveTestSessions(
+                appContext,
+                dao,
+                resolvedStatus = "RESOLVED_CANCELLED",
+                excludeSessionId = sessionId.ifBlank { null }
+            )
+            if (sessionId.isNotBlank() && !AlarmScheduler.isTestSession(sessionId) && snoozeMinutesToSync != null) {
+                postActionBestEffort(appContext, sessionId, "snoozed", snoozeMinutesToSync)
+            }
+        }
     }
 
     private suspend fun postActionBestEffort(
+        appContext: Context,
         sessionId: String,
         action: String,
         snoozeMinutes: Int?
     ) {
         try {
-            val settings = SettingsRepository(applicationContext)
+            val settings = SettingsRepository(appContext)
             val serverUrl = settings.serverUrl.first()
             val apiKey = settings.apiKey.first()
             if (serverUrl.isNotBlank() && apiKey.isNotBlank()) {
@@ -195,21 +217,24 @@ class AlarmActivity : ComponentActivity() {
             // Best-effort network sync
         }
     }
+
+    companion object {
+        private val backgroundScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 }
 
 @Composable
 private fun AlarmScreen(
     sessionId: String,
-    onResolveCheckNow: suspend () -> Unit,
-    onSnooze: suspend () -> Unit,
-    onCancelSession: suspend () -> Unit,
+    onResolveCheckNow: () -> Unit,
+    onSnooze: () -> Unit,
+    onCancelSession: () -> Unit,
     previewSession: ImpromptuSessionEntity? = null
 ) {
     // Disable accidental back-button dismissal
     BackHandler(enabled = true) {}
 
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     var session by remember { mutableStateOf(previewSession) }
 
     LaunchedEffect(sessionId) {
@@ -222,9 +247,9 @@ private fun AlarmScreen(
 
     AlarmScreenContent(
         session = session,
-        onResolveCheckNow = { scope.launch { onResolveCheckNow() } },
-        onSnooze = { scope.launch { onSnooze() } },
-        onCancelSession = { scope.launch { onCancelSession() } }
+        onResolveCheckNow = onResolveCheckNow,
+        onSnooze = onSnooze,
+        onCancelSession = onCancelSession
     )
 }
 
@@ -260,11 +285,7 @@ private fun AlarmScreenContent(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(semantic.alarmSurface, semantic.alarmSurfaceDeep)
-                )
-            )
+            .background(semantic.oledBlack)
             .safeDrawingPadding()
             .padding(horizontal = 24.dp, vertical = 20.dp)
     ) {
@@ -285,40 +306,42 @@ private fun AlarmScreenContent(
                             scaleY = pulseScale
                         }
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.18f)),
+                        .background(Color.White.copy(alpha = 0.14f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.NotificationsActive,
                         contentDescription = null,
-                        tint = semantic.onAlarmSurface,
-                        modifier = Modifier.size(24.dp)
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
                 Text(
-                    text = "Impromptu Exam Alert",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = semantic.onAlarmSurface.copy(alpha = 0.92f)
+                    text = "IMPROMPTU EXAM ALERT",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = semantic.textSecondary,
+                    letterSpacing = 1.4.sp
                 )
             }
 
-            // Center Exam Docket Card
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            // Center Glassmorphic Docket Card
+            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
                 Text(
                     text = session?.courseCode?.ifBlank { "Course Alert" } ?: "Course Alert",
                     style = MaterialTheme.typography.displaySmall,
-                    color = semantic.onAlarmSurface
+                    color = Color.White
                 )
 
                 Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = Color.Black.copy(alpha = 0.24f),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+                    shape = MaterialTheme.shapes.large,
+                    color = semantic.glassSurface,
+                    border = BorderStroke(1.dp, semantic.subtleStroke),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
-                        modifier = Modifier.padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        modifier = Modifier.padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -327,13 +350,13 @@ private fun AlarmScreenContent(
                             Icon(
                                 imageVector = Icons.Rounded.Place,
                                 contentDescription = null,
-                                tint = semantic.onAlarmSurface.copy(alpha = 0.85f),
+                                tint = semantic.textSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
                                 text = session?.venue?.ifBlank { "Venue TBA" } ?: "Venue TBA",
                                 style = MaterialTheme.typography.titleMedium,
-                                color = semantic.onAlarmSurface
+                                color = Color.White
                             )
                         }
 
@@ -344,13 +367,13 @@ private fun AlarmScreenContent(
                             Icon(
                                 imageVector = Icons.Rounded.Schedule,
                                 contentDescription = null,
-                                tint = semantic.onAlarmSurface.copy(alpha = 0.85f),
+                                tint = semantic.textSecondary,
                                 modifier = Modifier.size(20.dp)
                             )
                             Text(
                                 text = dueText,
                                 style = MaterialTheme.typography.titleMedium,
-                                color = semantic.onAlarmSurface
+                                color = Color.White
                             )
                         }
 
@@ -358,7 +381,7 @@ private fun AlarmScreenContent(
                             text = session?.title?.ifBlank { session.quote.orEmpty() }
                                 ?: "Check your course group immediately.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = semantic.onAlarmSurface.copy(alpha = 0.88f)
+                            color = semantic.textSecondary
                         )
                     }
                 }
@@ -371,7 +394,7 @@ private fun AlarmScreenContent(
                     shape = MaterialTheme.shapes.medium,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = Color.White,
-                        contentColor = Color(0xFF052E16)
+                        contentColor = Color.Black
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -392,9 +415,9 @@ private fun AlarmScreenContent(
                 OutlinedButton(
                     onClick = onSnooze,
                     shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, semantic.subtleStroke),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = Color.White.copy(alpha = 0.10f),
+                        containerColor = semantic.glassSurface,
                         contentColor = Color.White
                     ),
                     modifier = Modifier
@@ -417,8 +440,8 @@ private fun AlarmScreenContent(
                     onClick = onCancelSession,
                     shape = MaterialTheme.shapes.medium,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF3F0A0A),
-                        contentColor = Color(0xFFFEE2E2)
+                        containerColor = semantic.crimsonAction,
+                        contentColor = semantic.onCrimsonAction
                     ),
                     modifier = Modifier
                         .fillMaxWidth()

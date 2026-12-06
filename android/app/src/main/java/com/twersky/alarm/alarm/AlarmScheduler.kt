@@ -6,7 +6,9 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import androidx.core.content.ContextCompat
+import com.twersky.alarm.data.ImpromptuDao
 import com.twersky.alarm.data.ImpromptuSessionEntity
+import kotlinx.coroutines.flow.first
 
 object AlarmScheduler {
 
@@ -24,6 +26,31 @@ object AlarmScheduler {
 
     fun isUnresolvedStatus(status: String): Boolean {
         return status == "PENDING" || status == "ACTIVE" || status == "SNOOZED"
+    }
+
+    fun isTestSession(sessionId: String): Boolean {
+        return sessionId.startsWith("test-")
+    }
+
+    fun shouldReringOnScreenOff(session: ImpromptuSessionEntity?): Boolean {
+        return session != null &&
+            !isTestSession(session.sessionId) &&
+            (session.status == "PENDING" || session.status == "ACTIVE")
+    }
+
+    suspend fun resolveTestSessions(
+        context: Context,
+        dao: ImpromptuDao,
+        resolvedStatus: String = "RESOLVED_CANCELLED",
+        excludeSessionId: String? = null
+    ) {
+        val unresolved = dao.getUnresolvedSessions().first()
+        for (session in unresolved) {
+            if (isTestSession(session.sessionId) && session.sessionId != excludeSessionId) {
+                dao.updateStatus(session.sessionId, resolvedStatus, null)
+                cancelScheduled(context, session.sessionId)
+            }
+        }
     }
 
     fun triggerImmediate(context: Context, sessionId: String) {

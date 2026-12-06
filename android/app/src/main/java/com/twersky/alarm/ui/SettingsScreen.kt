@@ -1,22 +1,21 @@
 package com.twersky.alarm.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -25,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -36,22 +36,18 @@ import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -63,11 +59,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.twersky.alarm.R
 import com.twersky.alarm.data.SettingsRepository
 import com.twersky.alarm.ui.theme.LocalTwerskyColors
 import kotlinx.coroutines.launch
@@ -79,7 +81,13 @@ data class PermissionStatusItem(
     val onFix: () -> Unit
 )
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+private enum class ConfigModal {
+    PAIRING,
+    PERMISSIONS,
+    SMS_BRIDGE
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     settingsRepository: SettingsRepository,
@@ -103,6 +111,7 @@ fun SettingsScreen(
     var apiKey by remember { mutableStateOf("") }
     var phoneNumber by remember { mutableStateOf("") }
     var showApiKey by remember { mutableStateOf(false) }
+    var activeModal by remember { mutableStateOf<ConfigModal?>(null) }
 
     LaunchedEffect(savedServerUrl) {
         if (serverUrl.isEmpty() && savedServerUrl.isNotEmpty()) serverUrl = savedServerUrl
@@ -117,425 +126,467 @@ fun SettingsScreen(
     val semantic = LocalTwerskyColors.current
     val isPaired = savedServerUrl.isNotBlank() && savedApiKey.isNotBlank() && savedPhone.isNotBlank()
     val missingPermissionsCount = permissions.count { !it.granted }
-    val isArmedAndReady = isPaired && missingPermissionsCount == 0
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets.safeDrawing,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = "Twersky Alarm",
-                        style = MaterialTheme.typography.headlineSmall
-                    )
-                },
-                actions = {
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (isArmedAndReady) semantic.armedContainer else semantic.warningContainer,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isArmedAndReady) semantic.armed.copy(alpha = 0.35f) else semantic.warning.copy(alpha = 0.35f)
-                        ),
-                        modifier = Modifier.padding(end = 16.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isArmedAndReady) semantic.armed else semantic.warning)
-                            )
-                            Text(
-                                text = if (isArmedAndReady) "Armed" else "Setup Needed",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (isArmedAndReady) semantic.onArmedContainer else semantic.onWarningContainer
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    titleContentColor = MaterialTheme.colorScheme.onBackground
-                )
-            )
-        }
-    ) { innerPadding ->
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(semantic.oledBlack)
+            .safeDrawingPadding()
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .consumeWindowInsets(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Readiness Banner
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = if (isArmedAndReady) semantic.armedContainer else semantic.warningContainer,
-                border = BorderStroke(
-                    1.dp,
-                    if (isArmedAndReady) semantic.armed.copy(alpha = 0.3f) else semantic.warning.copy(alpha = 0.3f)
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = if (isArmedAndReady) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
-                        contentDescription = null,
-                        tint = if (isArmedAndReady) semantic.armed else semantic.warning,
-                        modifier = Modifier.size(24.dp)
-                    )
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = if (isArmedAndReady) {
-                                "Ready for Impromptu Alerts"
-                            } else {
-                                "Finish Setup to Arm Alarms"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (isArmedAndReady) semantic.onArmedContainer else semantic.onWarningContainer
-                        )
-                        Text(
-                            text = if (isArmedAndReady) {
-                                "Paired with Twersky backend. All required wake-up permissions are active."
-                            } else if (!isPaired) {
-                                "Enter your Server URL, API Key, and Phone Number below to register."
-                            } else {
-                                "$missingPermissionsCount permission(s) still need attention for reliable lockscreen alarms."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isArmedAndReady) {
-                                semantic.onArmedContainer.copy(alpha = 0.85f)
-                            } else {
-                                semantic.onWarningContainer.copy(alpha = 0.85f)
-                            }
-                        )
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(36.dp))
 
-            if (!statusMessage.isNullOrBlank()) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = MaterialTheme.colorScheme.secondaryContainer,
-                    border = BorderStroke(1.dp, semantic.borderHairline),
-                    modifier = Modifier.fillMaxWidth()
+            // Centered Circular App Logo & Wordmark
+            Image(
+                painter = painterResource(id = R.drawable.twersky_logo),
+                contentDescription = "Twersky",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(84.dp)
+                    .clip(CircleShape)
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Text(
+                text = "Twersky",
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onBackground,
+                letterSpacing = 0.6.sp
+            )
+
+            Spacer(modifier = Modifier.height(32.dp))
+
+            // Glassmorphic Alarm & Snooze Card (X-style translucent dark glass)
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = Color.Transparent,
+                border = BorderStroke(1.dp, semantic.subtleStroke),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(
+                                Color.White.copy(alpha = 0.09f),
+                                Color.White.copy(alpha = 0.04f)
+                            )
+                        ),
+                        shape = RoundedCornerShape(22.dp)
+                    )
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(20.dp)
                 ) {
                     Text(
-                        text = statusMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                        text = "ALARM & SNOOZE",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = semantic.textSecondary,
+                        letterSpacing = 1.4.sp
                     )
-                }
-            }
 
-            // Server Pairing Docket
-            DocketCard(
-                title = "Server Pairing",
-                icon = Icons.Rounded.Link,
-                borderColor = semantic.borderHairline
-            ) {
-                OutlinedTextField(
-                    value = serverUrl,
-                    onValueChange = { serverUrl = it },
-                    label = { Text("Server URL") },
-                    placeholder = { Text("https://twersky-backend.onrender.com") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = { Text("API Key (X-Impromptu-Key)") },
-                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    trailingIcon = {
-                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
-                                contentDescription = if (showApiKey) "Hide API Key" else "Show API Key"
-                            )
-                        }
-                    },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = phoneNumber,
-                    onValueChange = { phoneNumber = it },
-                    label = { Text("Phone Number") },
-                    placeholder = { Text("2349150573885") },
-                    singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                Button(
-                    onClick = {
-                        onSaveAndRegister(serverUrl, apiKey, phoneNumber, isBridgeEnabled)
-                    },
-                    enabled = !isRegistering,
-                    shape = MaterialTheme.shapes.small,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) {
-                    Text(if (isRegistering) "Registering Device..." else "Save & Register Device")
-                }
-            }
-
-            // Alarm & Snooze Docket
-            DocketCard(
-                title = "Alarm & Snooze",
-                icon = Icons.Rounded.NotificationsActive,
-                borderColor = semantic.borderHairline
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Alarm Ringtone",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Text(
-                            text = ringtoneDisplayName,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    OutlinedButton(
-                        onClick = onPickRingtone,
-                        shape = MaterialTheme.shapes.small,
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text("Choose")
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                Text(
-                    text = "Snooze Duration",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(5, 10, 15, 30).forEach { minutes ->
-                        val selected = savedSnoozeMinutes == minutes
-                        FilterChip(
-                            selected = selected,
-                            onClick = {
-                                scope.launch { settingsRepository.setSnoozeMinutes(minutes) }
-                            },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = semantic.armedContainer,
-                                selectedLabelColor = semantic.onArmedContainer
-                            ),
-                            label = { Text("$minutes min") },
-                            modifier = Modifier.heightIn(min = 40.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(2.dp))
-                FilledTonalButton(
-                    onClick = onTriggerTestAlarm,
-                    shape = MaterialTheme.shapes.small,
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Test Alarm")
-                }
-            }
-
-            // Permissions Docket
-            DocketCard(
-                title = "Permissions Checklist",
-                icon = Icons.Rounded.Security,
-                borderColor = semantic.borderHairline
-            ) {
-                permissions.forEachIndexed { index, item ->
-                    if (index > 0) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    }
+                    // Ringtone selector row
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 4.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(onClick = onPickRingtone)
+                            .padding(vertical = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
-                            modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
                             Icon(
-                                imageVector = if (item.granted) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                                imageVector = Icons.Rounded.NotificationsActive,
                                 contentDescription = null,
-                                tint = if (item.granted) semantic.armed else MaterialTheme.colorScheme.error,
+                                tint = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.size(20.dp)
                             )
-                            Column {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Medium
+                                    text = "Ringtone",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground
                                 )
-                                if (!item.note.isNullOrBlank()) {
-                                    Text(
-                                        text = item.note,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                Text(
+                                    text = ringtoneDisplayName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = semantic.textSecondary
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Choose ringtone",
+                            tint = semantic.textSecondary
+                        )
+                    }
+
+                    // Snooze duration segmented squares (no pills)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = "Snooze Duration",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = semantic.textSecondary
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            listOf(5, 10, 15, 30).forEach { minutes ->
+                                val selected = savedSnoozeMinutes == minutes
+                                Surface(
+                                    onClick = {
+                                        scope.launch { settingsRepository.setSnoozeMinutes(minutes) }
+                                    },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (selected) Color.White else Color.White.copy(alpha = 0.06f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 44.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${minutes}m",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = if (selected) Color.Black else Color.White
+                                        )
+                                    }
                                 }
                             }
                         }
-                        if (!item.granted) {
-                            TextButton(
-                                onClick = item.onFix,
-                                modifier = Modifier.heightIn(min = 48.dp)
-                            ) {
-                                Text("Grant")
-                            }
-                        }
                     }
-                }
-            }
 
-            // Optional Gated SMS Bridge Mode
-            Surface(
-                shape = MaterialTheme.shapes.medium,
-                color = if (isBridgeEnabled) {
-                    MaterialTheme.colorScheme.errorContainer
-                } else {
-                    MaterialTheme.colorScheme.surface
-                },
-                border = BorderStroke(
-                    1.dp,
-                    if (isBridgeEnabled) MaterialTheme.colorScheme.error.copy(alpha = 0.45f) else semantic.borderHairline
-                ),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    Button(
+                        onClick = onTriggerTestAlarm,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color.Black
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 50.dp)
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Sms,
-                                contentDescription = null,
-                                tint = if (isBridgeEnabled) {
-                                    MaterialTheme.colorScheme.onErrorContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Text(
-                                text = "SMS Bridge Mode",
-                                style = MaterialTheme.typography.titleMedium
-                            )
-                        }
-                        Switch(
-                            checked = isBridgeEnabled,
-                            onCheckedChange = { enabled ->
-                                scope.launch { settingsRepository.setBridgeModeEnabled(enabled) }
-                            }
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Test Alarm",
+                            style = MaterialTheme.typography.labelLarge,
+                            letterSpacing = 0.4.sp
                         )
                     }
-                    Text(
-                        text = "Optional gateway mode. Leave OFF on your main phone. Enable only on a dedicated SIM gateway phone.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (isBridgeEnabled) {
-                            MaterialTheme.colorScheme.onErrorContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
-                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(28.dp))
+
+            // Configuration Section (borderless, no dividers, no excess cards)
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "CONFIGURATION",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = semantic.textSecondary,
+                    letterSpacing = 1.4.sp,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)
+                )
+
+                ConfigurationRow(
+                    icon = Icons.Rounded.Link,
+                    title = "Server Pairing",
+                    subtitle = if (isPaired) savedPhone else "Tap to connect Twersky backend",
+                    onClick = { activeModal = ConfigModal.PAIRING }
+                )
+
+                ConfigurationRow(
+                    icon = Icons.Rounded.Security,
+                    title = "Permissions Checklist",
+                    subtitle = if (missingPermissionsCount == 0) {
+                        "All wake-up permissions granted"
+                    } else {
+                        "$missingPermissionsCount permission(s) needed"
+                    },
+                    onClick = { activeModal = ConfigModal.PERMISSIONS }
+                )
+
+                ConfigurationRow(
+                    icon = Icons.Rounded.Sms,
+                    title = "SMS Bridge",
+                    subtitle = if (isBridgeEnabled) "Gateway mode active" else "Off (recommended)",
+                    onClick = { activeModal = ConfigModal.SMS_BRIDGE }
+                )
+            }
+
+            Spacer(modifier = Modifier.height(32.dp))
+        }
+    }
+
+    // Glassmorphic Modals
+    if (activeModal != null) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { activeModal = null },
+            sheetState = sheetState,
+            containerColor = semantic.glassModal,
+            contentColor = Color.White,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                when (activeModal) {
+                    ConfigModal.PAIRING -> {
+                        Text(
+                            text = "Server Pairing",
+                            style = MaterialTheme.typography.headlineSmall,
+                            letterSpacing = 0.2.sp
+                        )
+
+                        if (!statusMessage.isNullOrBlank()) {
+                            Text(
+                                text = statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
+                        }
+
+                        val fieldColors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Color.White,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+                            focusedLabelColor = Color.White,
+                            unfocusedLabelColor = semantic.textSecondary,
+                            cursorColor = Color.White,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White
+                        )
+
+                        OutlinedTextField(
+                            value = serverUrl,
+                            onValueChange = { serverUrl = it },
+                            label = { Text("Server URL") },
+                            placeholder = { Text("https://twersky-backend.onrender.com") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = apiKey,
+                            onValueChange = { apiKey = it },
+                            label = { Text("API Key (X-Impromptu-Key)") },
+                            visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            trailingIcon = {
+                                IconButton(onClick = { showApiKey = !showApiKey }) {
+                                    Icon(
+                                        imageVector = if (showApiKey) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                        contentDescription = if (showApiKey) "Hide API Key" else "Show API Key",
+                                        tint = semantic.textSecondary
+                                    )
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = phoneNumber,
+                            onValueChange = { phoneNumber = it },
+                            label = { Text("Phone Number") },
+                            placeholder = { Text("2349150573885") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Button(
+                            onClick = {
+                                onSaveAndRegister(serverUrl, apiKey, phoneNumber, isBridgeEnabled)
+                            },
+                            enabled = !isRegistering,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color.White,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                        ) {
+                            Text(
+                                text = if (isRegistering) "Registering..." else "Save & Register Device",
+                                style = MaterialTheme.typography.labelLarge
+                            )
+                        }
+                    }
+
+                    ConfigModal.PERMISSIONS -> {
+                        Text(
+                            text = "Permissions Checklist",
+                            style = MaterialTheme.typography.headlineSmall,
+                            letterSpacing = 0.2.sp
+                        )
+                        permissions.forEach { item ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (item.granted) Icons.Rounded.CheckCircle else Icons.Rounded.WarningAmber,
+                                        contentDescription = null,
+                                        tint = if (item.granted) Color.White else MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = item.label,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color.White
+                                        )
+                                        if (!item.note.isNullOrBlank()) {
+                                            Text(
+                                                text = item.note,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = semantic.textSecondary
+                                            )
+                                        }
+                                    }
+                                }
+                                if (!item.granted) {
+                                    TextButton(
+                                        onClick = item.onFix,
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Grant", color = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    ConfigModal.SMS_BRIDGE -> {
+                        Text(
+                            text = "SMS Bridge",
+                            style = MaterialTheme.typography.headlineSmall,
+                            letterSpacing = 0.2.sp
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Gateway Mode",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White
+                            )
+                            Switch(
+                                checked = isBridgeEnabled,
+                                onCheckedChange = { enabled ->
+                                    scope.launch { settingsRepository.setBridgeModeEnabled(enabled) }
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.Black,
+                                    checkedTrackColor = Color.White
+                                )
+                            )
+                        }
+                        Text(
+                            text = "Leave OFF on your main phone. Enable only on a dedicated SIM gateway phone to relay offline SMS alerts.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = semantic.textSecondary
+                        )
+                    }
+
+                    null -> Unit
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun DocketCard(
-    title: String,
+private fun ConfigurationRow(
     icon: ImageVector,
-    borderColor: androidx.compose.ui.graphics.Color,
-    content: @Composable () -> Unit
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit
 ) {
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier.fillMaxWidth()
+    val semantic = LocalTwerskyColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.weight(1f)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp)
-                )
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    letterSpacing = 0.2.sp
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.textSecondary
                 )
             }
-            content()
         }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = semantic.textSecondary
+        )
     }
 }

@@ -23,28 +23,36 @@ import com.twersky.alarm.data.AppDatabase
 import com.twersky.alarm.data.SettingsRepository
 import com.twersky.alarm.ui.AlarmActivity
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import java.util.concurrent.Executors
 
 class AlarmForegroundService : Service() {
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val serviceDispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val serviceScope = CoroutineScope(SupervisorJob() + serviceDispatcher)
+    private val audioLock = Any()
     private var mediaPlayer: MediaPlayer? = null
     private var vibrator: Vibrator? = null
     private var currentSessionId: String? = null
     private var screenOffReceiverRegistered = false
+    @Volatile
+    private var isStopped = false
 
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action != Intent.ACTION_SCREEN_OFF) return
+            if (intent.action != Intent.ACTION_SCREEN_OFF || isStopped) return
             val sessionId = currentSessionId ?: return
+            if (AlarmScheduler.isTestSession(sessionId)) return
+
             serviceScope.launch {
+                if (isStopped) return@launch
                 val dao = AppDatabase.getInstance(applicationContext).impromptuDao()
                 val session = dao.getById(sessionId)
-                if (session != null && AlarmScheduler.isUnresolvedStatus(session.status)) {
+                if (AlarmScheduler.shouldReringOnScreenOff(session)) {
                     dao.incrementEvasion(sessionId)
                     AlarmScheduler.scheduleAntiEvasionRering(applicationContext, sessionId)
                 }
@@ -65,6 +73,7 @@ class AlarmForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP_ALARM) {
+            isStopped = true
             currentSessionId = null
             stopAlarmAudio()
             stopVibration()
@@ -79,11 +88,13 @@ class AlarmForegroundService : Service() {
             return START_NOT_STICKY
         }
 
+        isStopped = false
         currentSessionId = sessionId
         val notification = buildNotification(sessionId)
         startForeground(NOTIFICATION_ID, notification)
 
         serviceScope.launch {
+            if (isStopped) return@launch
             val dao = AppDatabase.getInstance(applicationContext).impromptuDao()
             val session = dao.getById(sessionId)
             if (session == null || !AlarmScheduler.isUnresolvedStatus(session.status)) {
@@ -94,7 +105,13 @@ class AlarmForegroundService : Service() {
 
             val settings = SettingsRepository(applicationContext)
             val savedUri = settings.ringtoneUri.first()
+            if (isStopped) return@launch
+
             startAlarmAudio(savedUri)
+            if (isStopped) {
+                stopAlarmAudio()
+                return@launch
+            }
             startVibration()
 
             val activityIntent = Intent(this@AlarmForegroundService, AlarmActivity::class.java).apply {
@@ -108,6 +125,8 @@ class AlarmForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        isStopped = true
+        currentSessionId = null
         if (screenOffReceiverRegistered) {
             unregisterReceiver(screenOffReceiver)
             screenOffReceiverRegistered = false
@@ -115,54 +134,75 @@ class AlarmForegroundService : Service() {
         stopAlarmAudio()
         stopVibration()
         serviceScope.cancel()
+        serviceDispatcher.close()
         super.onDestroy()
     }
 
     private fun startAlarmAudio(savedUri: String) {
-        stopAlarmAudio()
-        val uri = if (savedUri.isNotBlank()) {
+        val primaryUri = if (savedUri.isNotBlank()) {
             Uri.parse(savedUri)
         } else {
             RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        }
+        } ?: return
 
-        try {
-            mediaPlayer = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                setDataSource(applicationContext, uri)
-                isLooping = true
-                prepare()
-                start()
-            }
-        } catch (_: Exception) {
-            // Fallback to default alarm URI if custom URI fails
-            val fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: return
-            try {
-                mediaPlayer = MediaPlayer().apply {
-                    setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_ALARM)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
-                    setDataSource(applicationContext, fallback)
-                    isLooping = true
-                    prepare()
-                    start()
-                }
+        synchronized(audioLock) {
+            if (isStopped) return
+            stopAlarmAudioLocked()
+
+            mediaPlayer = try {
+                createAndStartPlayer(primaryUri)
             } catch (_: Exception) {
-                // Audio playback unavailable
+                // Fallback to default alarm URI if custom URI fails
+                val fallback = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                if (fallback != null && !isStopped) {
+                    try {
+                        createAndStartPlayer(fallback)
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
             }
         }
     }
 
+    private fun createAndStartPlayer(uri: Uri): MediaPlayer? {
+        val player = MediaPlayer()
+        return try {
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+            )
+            player.setDataSource(applicationContext, uri)
+            player.isLooping = true
+            player.prepare()
+            if (isStopped) {
+                player.release()
+                null
+            } else {
+                player.start()
+                player
+            }
+        } catch (e: Exception) {
+            try {
+                player.release()
+            } catch (_: Exception) {
+            }
+            throw e
+        }
+    }
+
     private fun stopAlarmAudio() {
+        synchronized(audioLock) {
+            stopAlarmAudioLocked()
+        }
+    }
+
+    private fun stopAlarmAudioLocked() {
         try {
             mediaPlayer?.apply {
                 if (isPlaying) stop()
