@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { processDueReminders } = require('../src/services/reminderScheduler');
+const { processDueReminders, processUntrackedDeadlineNudges } = require('../src/services/reminderScheduler');
 const supabase = require('../src/db/client');
 
 test('processDueReminders rings Twersky app via FCM when conditions.ring_app is true', async () => {
@@ -65,4 +65,48 @@ test('processDueReminders rings Twersky app via FCM when conditions.ring_app is 
   } finally {
     supabase.from = origFrom;
   }
+});
+
+test('processUntrackedDeadlineNudges skips pending deadlines that already have a linked reminder', async () => {
+  const sentMessages = [];
+  const mockDb = {
+    from(table) {
+      return {
+        select() { return this; },
+        eq() { return this; },
+        lte() { return this; },
+        order() {
+          return Promise.resolve({
+            data: [
+              { id: 'dl-tracked', course_code: 'CTVET', title: 'CTVET', status: 'pending' },
+              { id: 'dl-untracked', course_code: 'EEE 321', title: 'EEE 321', status: 'pending' }
+            ],
+            error: null
+          });
+        },
+        in() {
+          return Promise.resolve({
+            data: [{ deadline_id: 'dl-tracked' }],
+            error: null
+          });
+        },
+        maybeSingle() {
+          return Promise.resolve({ data: null, error: null });
+        },
+        update() {
+          return { eq() { return Promise.resolve({ error: null }); } };
+        }
+      };
+    }
+  };
+
+  const res = await processUntrackedDeadlineNudges({
+    supabaseClient: mockDb,
+    sendTextMessageFn: async (to, text) => { sentMessages.push({ to, text }); }
+  });
+
+  assert.equal(res.nudged, 1);
+  assert.equal(sentMessages.length, 1);
+  assert.ok(sentMessages[0].text.includes('EEE 321'));
+  assert.ok(!sentMessages[0].text.includes('CTVET'));
 });

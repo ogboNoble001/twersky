@@ -240,20 +240,33 @@ async function processDueReminders(options = {}) {
  * Nudge daemon: for `pending` deadlines (user hasn't confirmed tracking yet),
  * sends a nudge every 3 hours reminding the user to decide.
  */
-async function processUntrackedDeadlineNudges() {
+async function processUntrackedDeadlineNudges(options = {}) {
   try {
+    const db = options.supabaseClient || supabase;
+    const sendFn = options.sendTextMessageFn || sendTextMessage;
     const threeHoursAgo = new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString();
 
-    const { data: pendingDeadlines, error } = await supabase
+    const { data: pendingDeadlines, error } = await db
       .from('deadlines')
       .select('*')
       .eq('status', 'pending')
       .lte('updated_at', threeHoursAgo)
       .order('created_at', { ascending: false });
 
-    if (error || !pendingDeadlines || pendingDeadlines.length === 0) return;
+    if (error || !pendingDeadlines || pendingDeadlines.length === 0) return { nudged: 0 };
 
-    const { data: prefRow } = await supabase
+    // Skip any pending deadline that already has a linked reminder (active, stopped, etc.)
+    const pendingIds = pendingDeadlines.map(d => d.id).filter(Boolean);
+    const { data: linkedReminders } = await db
+      .from('reminders')
+      .select('deadline_id')
+      .in('deadline_id', pendingIds);
+
+    const trackedDeadlineIds = new Set((linkedReminders || []).map(r => r.deadline_id).filter(Boolean));
+    const untrackedDeadlines = pendingDeadlines.filter(d => !trackedDeadlineIds.has(d.id));
+    if (untrackedDeadlines.length === 0) return { nudged: 0 };
+
+    const { data: prefRow } = await db
       .from('monitored_chats')
       .select('name')
       .eq('chat_id', 'user_preferences')
@@ -265,9 +278,10 @@ async function processUntrackedDeadlineNudges() {
     }
 
     const targetChat = userPreferences.target_chat || (OWNER_PHONE.includes('@') ? OWNER_PHONE : `${OWNER_PHONE}@c.us`);
-    if (!targetChat) return;
+    if (!targetChat) return { nudged: 0 };
 
-    for (const deadline of pendingDeadlines) {
+    let nudged = 0;
+    for (const deadline of untrackedDeadlines) {
       const courseLabel = deadline.course_code ? `[${deadline.course_code}]` : (deadline.title || 'Deadline');
       const deadlineLabel = deadline.deadline_text || 'not specified';
       const quoteExcerpt = deadline.source_quote ? `\n\n"${deadline.source_quote}"` : '';
@@ -278,17 +292,20 @@ async function processUntrackedDeadlineNudges() {
         `Would you like me to track this and set reminders for you?\n\n` +
         `Reply "track it" to start reminders, or "dismiss" to ignore.`;
 
-      await sendTextMessage(targetChat, nudgeText);
+      await sendFn(targetChat, nudgeText);
       console.log(`[NudgeDaemon] Sent nudge for pending deadline ${deadline.id} (${courseLabel})`);
+      nudged += 1;
 
       // Touch updated_at so we don't nudge again for another 3 hours
-      await supabase
+      await db
         .from('deadlines')
         .update({ updated_at: new Date().toISOString() })
         .eq('id', deadline.id);
     }
+    return { nudged };
   } catch (err) {
     console.error('[NudgeDaemon] Error in processUntrackedDeadlineNudges:', err.message);
+    return { nudged: 0 };
   }
 }
 
